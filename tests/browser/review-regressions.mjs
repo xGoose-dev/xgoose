@@ -4,25 +4,32 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import assert from 'node:assert/strict';
+import {checkStreamingMarkdownPanel} from './streaming-markdown-panel.mjs';
 
 const profile=await mkdtemp(resolve(tmpdir(),'xgoose-review-regressions-'));
 const dist=resolve('apps/chrome/dist');
 const context=await chromium.launchPersistentContext(profile,{channel:'chromium',headless:true,args:[`--disable-extensions-except=${dist}`,`--load-extension=${dist}`]});
 context.setDefaultTimeout(20000);
 try {
-  // Exercise the production finalizer on a page that permits inline scripts.
+  // Exercise both the preview and finalizer on a page that permits inline scripts.
   const bundle=await build({stdin:{contents:"import {createPanel} from './packages/ui/src/panel.ts';window.panel=createPanel();",resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,format:'iife',platform:'browser'});
   const markdown=await context.newPage();await markdown.setContent('<title>Markdown fixture</title>');
   await markdown.addScriptTag({content:bundle.outputFiles[0].text});
   await markdown.evaluate(()=>{
-    panel.open();const bubble=panel.addAssistantBubble();
-    bubble.updateMarkdown('[source](https://example.test/" onmouseover="globalThis.reviewXss=1) [blocked](javascript:globalThis.reviewXss=2)');bubble.finalize();
+    panel.open();window.markdownBubble=panel.addAssistantBubble();
+    markdownBubble.updateMarkdown('[source](https://example.test/" onmouseover="globalThis.reviewXss=1) [blocked](javascript:globalThis.reviewXss=2)');
   });
   await markdown.locator('.msg-ai a').hover();
   assert.equal(await markdown.evaluate(()=>globalThis.reviewXss),undefined);
   assert.equal(await markdown.locator('.msg-ai a').count(),1);
   assert.equal(await markdown.locator('.msg-ai a').getAttribute('onmouseover'),null);
+  const preview = await markdown.locator('.msg-ai').innerHTML();
+  await markdown.evaluate(()=>markdownBubble.finalize());
+  assert.equal(await markdown.locator('.msg-ai').innerHTML(),preview);
   await markdown.close();
+  const streamingMarkdown = await context.newPage();
+  await checkStreamingMarkdownPanel(streamingMarkdown);
+  await streamingMarkdown.close();
 
   const sw=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker'),id=sw.url().split('/')[2];
   await sw.evaluate(async()=>{
