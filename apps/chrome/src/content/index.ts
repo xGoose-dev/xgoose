@@ -5,7 +5,7 @@ import {HOSTED_AUTH_STOPPED,isHostedAuthStopped} from '@/shared/hosted';
 import {PagePeers} from './peers';
 import {receivePeerResult} from '../../../../packages/core/src/peerAgents';
 import {isAgentPage, type PeerModel, type PeerMessage} from '@/shared/peers';
-import {initializeLocale,localizeRoot,languageReminder,translate} from "@/shared/locale";
+import {getLocale,initializeLocale,localizeRoot,languageReminder,translate} from "@/shared/locale";
 import {isSafari,safariExecutionReminder} from "@/shared/host";
 import {mountUserScriptsGuide} from "./userScriptsGuide";
 import {userScriptsReminder} from "@/shared/userScriptsSetup";
@@ -40,6 +40,7 @@ import {
   deleteConversation,
   getConversation,
   getLayout,
+  getShareOptions,
   getMemoryForOrigin,
   getSettings,
   isPanelOpenForOrigin,
@@ -49,10 +50,11 @@ import {
   refreshNativeSettings,
   saveConversation,
   saveLayout,
+  saveShareOptions,
   setPanelOpenForOrigin,
 } from "@/shared/storage";
 import { getProviderApiKey, type RegistrySkill } from "@/shared/types";
-import { createPanel, type Panel, type ImageAttachment } from "@xgoose/ui";
+import { createPanel, type AssistantBubbleHandle, type Panel, type ImageAttachment, type ShareLabels, type ShareTurn } from "@xgoose/ui";
 // Side-effect import: registers per-tool labels for skill_call, list_skills, …
 import "./ui/toolLabels";
 import { detectActiveSkills, resetInjectedSkills } from "./skillInjector";
@@ -574,6 +576,26 @@ async function bootstrap(): Promise<void> {
   panel.onHistory(() => {
     void refreshHistory();
   });
+  // Every finished answer can be shared as an image.
+  const offerShare = (bubble: AssistantBubbleHandle, reply: object, origin: AnswerOrigin) => {
+    answerOrigins.set(reply, origin);
+    bubble.offerShare(answer => {
+      const { turns, selectedIndex } = collectShareTurns(conversationMessages, reply, answer);
+      panel.openShareSheet({
+        turns: turns.map(turn => ({
+          ...turn,
+          label: (turn.question || turn.answer.replace(/^#{1,6}\s+/, "")).replace(/\s+/g, " ").trim().slice(0, 96),
+        })),
+        selectedIndex,
+        labels: shareLabels(),
+        options: getShareOptions(),
+        canCopy: typeof ClipboardItem === "function" && typeof navigator.clipboard?.write === "function",
+        systemShare: isSafari && Boolean(navigator.canShare?.({ files: [new File([], SHARE_FILENAME, { type: "image/png" })] })),
+        onOptionsChange: options => void saveShareOptions(options),
+        onDeliver: (image, action) => void deliverShareImage(image, action, panel),
+      });
+    });
+  };
   panel.onLoadConversation(async (id) => {
     await stopBeforeConversationSwitch();
     await peers.reset(); peerModel = undefined;
@@ -590,7 +612,9 @@ async function bootstrap(): Promise<void> {
     conversationUsage = convo.usage
       ? { ...EMPTY_USAGE, ...convo.usage }
       : { ...EMPTY_USAGE };
-    toolCards = replayConversation(panel, conversationMessages);
+    // A saved conversation records only its latest page and time.
+    const saved = { site: shareSite(convo.origin), at: convo.updatedAt };
+    toolCards = replayConversation(panel, conversationMessages, (bubble, reply) => offerShare(bubble, reply, saved));
     replayTodosFromMessages(conversationMessages);
     panel.setStatus(`Loaded: ${convo.title}`);
     panel.setUsage(conversationUsage);
@@ -1012,6 +1036,11 @@ async function bootstrap(): Promise<void> {
       } else if (response?.messages) {
         renderMissingToolCardsFromMessages(response.messages, toolCards);
         conversationMessages.push(...response.messages);
+        const reply = response.messages.at(-1);
+        if (assistantBubble && reply?.role === "assistant" && !response.reachedStepLimit && !turnErrorDisplay &&
+            !abortController.signal.aborted && !peers.waiting && cleanAssistantText(inFlight?.fullText ?? "").trim()) {
+          offerShare(assistantBubble, reply, { site: shareSite(location.href), at: Date.now() });
+        }
         setModelContext(response.modelContext);
         // AI SDK already gave us a canonical message list; the partial
         // mirror in `inFlight` would just duplicate it, so drop it.
@@ -1573,7 +1602,11 @@ function replayTodosFromMessages(messages: any[]): void {
   clearTodos();
 }
 
-function replayConversation(panel: Panel, messages: any[]): Map<string, ReturnType<Panel["addToolCard"]>> {
+function replayConversation(
+  panel: Panel,
+  messages: any[],
+  offerShare: (bubble: AssistantBubbleHandle, reply: object) => void,
+): Map<string, ReturnType<Panel["addToolCard"]>> {
   panel.clear();
   // Tool results live in a separate `{role:'tool', content:[{type:'tool-result',
   // toolCallId, output}]}` message in the AI SDK v5 history shape, so we must
@@ -1583,16 +1616,23 @@ function replayConversation(panel: Panel, messages: any[]): Map<string, ReturnTy
   const cardsByCallId = new Map<string, ReturnType<Panel["addToolCard"]>>();
   // Consecutive assistant text (an answer continued after the output cap)
   // shares one bubble; any other element in between starts a new one.
-  let openBubble: { bubble: ReturnType<Panel["addAssistantBubble"]>; text: string } | null = null;
-  const appendAssistantText = (text: string): void => {
-    openBubble ??= { bubble: panel.addAssistantBubble(), text: "" };
+  let openBubble: { bubble: ReturnType<Panel["addAssistantBubble"]>; text: string; reply: object } | null = null;
+  const appendAssistantText = (text: string, reply: object): void => {
+    openBubble ??= { bubble: panel.addAssistantBubble(), text: "", reply };
+    openBubble.reply = reply;
     openBubble.text += text;
     openBubble.bubble.updateMarkdown(cleanAssistantText(openBubble.text));
     openBubble.bubble.finalize();
   };
 
+  // Text that is still open when the turn ends was its answer.
+  const offerOpenAnswer = (): void => {
+    if (openBubble) offerShare(openBubble.bubble, openBubble.reply);
+  };
+
   for (const msg of messages) {
     if (!msg || typeof msg !== "object") continue;
+    if (msg.role === "user") offerOpenAnswer();
     if (msg.role !== "assistant") openBubble = null;
 
     if (msg.role === "user") {
@@ -1620,7 +1660,7 @@ function replayConversation(panel: Panel, messages: any[]): Map<string, ReturnTy
       panel.addUserMessage(display,images);
     } else if (msg.role === "assistant") {
       if (typeof msg.content === "string") {
-        appendAssistantText(msg.content);
+        appendAssistantText(msg.content, msg);
       } else if (Array.isArray(msg.content)) {
         const textParts: string[] = [];
         for (const p of msg.content) {
@@ -1645,7 +1685,7 @@ function replayConversation(panel: Panel, messages: any[]): Map<string, ReturnTy
             if (inline !== undefined) card.setResult(inline);
           }
         }
-        if (textParts.join("")) appendAssistantText(textParts.join(""));
+        if (textParts.join("")) appendAssistantText(textParts.join(""), msg);
       }
     } else if (msg.role === "tool") {
       // Apply results to the matching tool cards rendered above.
@@ -1664,6 +1704,7 @@ function replayConversation(panel: Panel, messages: any[]): Map<string, ReturnTy
       );
     }
   }
+  offerOpenAnswer();
   return cardsByCallId;
 }
 
@@ -1758,6 +1799,128 @@ function buildCapturedAssistantTurn(args: {
     out.push({ role: "tool", content: toolContent });
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Share image — a finished answer as a picture, with where it came from.
+// ---------------------------------------------------------------------------
+
+const SHARE_FILENAME = "xgoose-share.png";
+type AnswerOrigin = { site: string; at: number };
+/** Where and when each shareable answer was written, kept beside the transcript. */
+const answerOrigins = new WeakMap<object, AnswerOrigin>();
+
+function shareSite(url: string): string {
+  return /^https?:/.test(url) ? new URL(url).hostname.replace(/^www\./, "") : "";
+}
+
+function transcriptText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.filter(part => part?.type === "text" && typeof part.text === "string")
+    .map(part => part.text).join("");
+}
+
+/** The conversation as question and answer pairs, with the steps the agent took for each. */
+function collectShareTurns(messages: { role: string; content: unknown }[], reply: object, selectedAnswer: string) {
+  const turns: (ShareTurn & { number: number })[] = [];
+  let number = 0;
+  let question = "";
+  let answer = "";
+  let steps = 0;
+  let origin: AnswerOrigin | undefined;
+  let isSelected = false;
+  let selectedIndex = -1;
+  const finishTurn = () => {
+    const text = isSelected ? selectedAnswer : cleanAssistantText(answer);
+    if (number && text.trim()) {
+      if (isSelected) selectedIndex = turns.length;
+      turns.push({ number, question, answer: text, steps, ...origin });
+    }
+  };
+  for (const message of messages) {
+    if (message?.role === "user") {
+      const text = transcriptText(message.content);
+      if (text.startsWith("<system-reminder>")) continue;
+      finishTurn();
+      number++;
+      // A skill shortcut sends its prompt together with the action's output.
+      question = text.split("\n\n<action-result label=", 1)[0]!;
+      answer = "";
+      steps = 0;
+      origin = undefined;
+      isSelected = false;
+    } else if (message?.role === "assistant") {
+      if (message === reply) isSelected = true;
+      const calls = Array.isArray(message.content) ? message.content.filter(part => part?.type === "tool-call").length : 0;
+      steps += calls;
+      answer = calls ? "" : answer + transcriptText(message.content);
+      origin = answerOrigins.get(message) ?? origin;
+    } else if (message?.role === "tool" || message?.role === "xgoose-error") {
+      answer = "";
+    }
+  }
+  finishTurn();
+  if (selectedIndex < 0) {
+    selectedIndex = turns.length;
+    turns.push({ number: number + 1, question: "", answer: selectedAnswer });
+  }
+  return { turns, selectedIndex };
+}
+
+function shareLabels(): ShareLabels {
+  const dates = new Intl.DateTimeFormat(getLocale(), { dateStyle: "long" });
+  return {
+    scan: translate("Scan to download xgoose"),
+    about: translate("Your AI assistant on the current page"),
+    excerpt: translate("Excerpt from the full answer"),
+    conversation: translate("Conversation highlights"),
+    sources: translate("Sources"),
+    work(site, steps) {
+      const count = `${steps} ${steps === 1 ? "step" : "steps"}`;
+      if (site) return translate(steps ? `${count} on ${site}` : `Answered on ${site}`);
+      return steps ? translate(count) : "";
+    },
+    date: at => dates.format(at),
+  };
+}
+
+async function deliverShareImage(image: Blob, action: "copy" | "save", panel: Panel): Promise<void> {
+  let copyFailed = false;
+  if (action === "copy") {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": image })]);
+      panel.setStatus("Copied image");
+      return;
+    } catch (error) {
+      // Some pages forbid clipboard writes. The image is still worth keeping.
+      console.warn("[xgoose] could not copy the share image", error);
+      copyFailed = true;
+    }
+  }
+  if (isSafari) {
+    const data = { files: [new File([image], SHARE_FILENAME, { type: "image/png" })] };
+    try {
+      if (navigator.canShare?.(data)) {
+        await navigator.share(data);
+        panel.setStatus("Shared image");
+        return;
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+    }
+  }
+
+  const url = URL.createObjectURL(image);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = SHARE_FILENAME;
+  link.hidden = true;
+  document.documentElement.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  panel.setStatus(copyFailed ? "This page blocks copying images. Saved the image instead." : "Saved image");
 }
 
 // Deliver an exported file across desktop + iOS Safari:
