@@ -52,6 +52,8 @@ try {
       '# Chicago or Los Angeles?\n\n**Chicago offers more room in the same budget.**\n\n## What matters\n\n- Rent and transit cost less, according to [Zillow rental data](https://www.zillow.com/chicago-il/rentals/).\n- Los Angeles offers mild winters.\n\n| City | One-bedroom rent |\n|---|---|\n| Chicago | $1,900 |\n| Los Angeles | $2,700 |\n\n## Next step\n\nCompare total monthly costs for the neighborhoods you would actually consider.',
       'The next reply is plain chat again.',
       longResponse,
+      Array(7).fill(longResponse).join("\n\n"),
+      'This incomplete draft should stay in the transcript.',
     ];
     const encode = new TextEncoder();
     const frame = (delta, reason = null) => `data: ${JSON.stringify({
@@ -191,6 +193,10 @@ try {
   await expect(sourceQuestion).toBeChecked();
   await expect(lastQuestion).not.toBeChecked();
   await expect(turns.getByRole('checkbox', {checked: true})).toHaveCount(1);
+  await sourceQuestion.uncheck();
+  await expect(preview).toBeHidden();
+  await expect(save).toBeDisabled();
+  await sourceQuestion.check();
   const includeQuestion = sheet.getByRole('checkbox', {name: 'Include question'});
   const textSize = sheet.getByLabel('Text size');
   await expect(includeQuestion).not.toBeChecked();
@@ -248,7 +254,29 @@ try {
   const localizedPng = await downloadPng(localized.getByRole('button', {name: '保存图片', exact: true}), process.env.XGOOSE_SHARE_ZH_PNG);
   assert.ok(localizedPng.height > shortPng.height);
   await expect(page.locator('.status')).toHaveText('已保存图片');
-  console.log(`Share button on every answer, share preview, copied and saved PNG, ${longPng.width}×${longPng.height} customized PNG, remembered choices, history and localization passed.`);
+
+  await page.locator('.btn-new').click();
+  await send('Generate an answer that exceeds the share image text budget.');
+  await expect(replies.first()).toContainText(conclusion);
+  await finish(5);
+  await shares.first().click();
+  await expect.poll(() => page.locator('.share-preview-image').evaluate(image => image.naturalHeight))
+    .toBeGreaterThan(shortPng.height * 3);
+  await page.locator('.share-sheet-close').click();
+
+  await send('Stop this draft while it is still streaming.');
+  await expect(replies.nth(1)).toContainText('This incomplete draft should stay in the transcript.');
+  await page.locator('.btn-stop').click();
+  await expect(page.locator('.btn-stop')).toBeHidden();
+  await page.reload();
+  await openPanel();
+  await page.locator('.btn-history').click();
+  await page.locator('.history-item').first().click();
+  await expect(replies).toHaveCount(2);
+  await expect(shares).toHaveCount(1);
+  await shares.first().click();
+  await expect(page.locator('.share-turns')).toBeHidden();
+  console.log(`Share preview, copied and saved PNG, ${longPng.width}×${longPng.height} customized PNG, history, oversized answers and stopped drafts passed.`);
 } finally {
   await context.close();
   await rm(profile, {recursive: true, force: true});
