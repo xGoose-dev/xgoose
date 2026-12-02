@@ -92,6 +92,7 @@ try{
 
   for (const mode of ['stop', 'error']) {
     await page.locator('.btn-new').click();
+    await expect(answer).toHaveCount(0);
     await send(`Check ${mode}`);
     await expect(answer.locator('h2')).toHaveText('Partial answer');
     await expect(page.locator('.btn-stop')).toBeVisible();
@@ -106,6 +107,7 @@ try{
 
   continuationRequests = 0;
   await page.locator('.btn-new').click();
+  await expect(answer).toHaveCount(0);
   await send('Continue a response that reaches its output limit');
   await expect(answer.locator('h2')).toHaveText('Continued');
   await expect(answer).toContainText('**one');
@@ -121,6 +123,7 @@ try{
   await checkReasoning();
   const continuedHtml = await answer.innerHTML();
   await page.locator('.btn-new').click();
+  await expect(answer).toHaveCount(0);
   await page.getByRole('button',{name:'History',exact:true}).click();
   await page.locator('.history-item').first().click();
   await expect(answer.locator('strong')).toHaveText('one answer');
