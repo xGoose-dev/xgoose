@@ -1,5 +1,5 @@
 xgoose researches the current website with 59 packaged skills. Page reading and built-in skills work without optional User Scripts. BYOK chat does not require a xgoose account. Hosted AI and optional shared Exa search require an email-confirmed account; Exa public searches deduct their actual cost from the same account credit.
 
-Version 0.5.20 bundles Bilibili skill 0.2.1. It fixes installing the skill update and includes the latest Bilibili tools for video search and account reads. Extension permissions are unchanged.
+Version 0.5.21 adds Share image to completed chat replies. Open an answer's preview, choose which turns and questions to include, then save or copy the PNG. The browser generates the image locally and includes a QR code for the xgoose download page.
 
 Hosted transcripts retain complete tool inputs/results and notification receipts for 90 days, with credential redaction and audited administrator access. BYOK transcripts stay local. Optional usage analytics excludes conversation content and credentials. Source and reproducible build instructions are public on GitHub. No production keys are included in the extension.
