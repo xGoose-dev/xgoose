@@ -5,13 +5,19 @@ import {tmpdir} from 'node:os';
 import {createServer} from 'node:http';
 import assert from 'node:assert/strict';
 const requests=[];let turn=0;
+let finishPermissionReminder;
 const server=createServer(async(req,res)=>{
  if(req.url==='/v1/chat/completions'){
   let raw='';for await(const chunk of req)raw+=chunk;requests.push(JSON.parse(raw));
   const first=turn++%2===0;
   const delta=first?{tool_calls:[{index:0,id:`fixture-${turn}`,type:'function',function:{name:'js_exec',arguments:JSON.stringify({code:'return 42',purpose:'Read website',parallel_safe:true})}}]}:{content:turn===2?'Please enable Allow User Scripts for custom JavaScript actions.':'Permission is enabled. The website returned 42.'};
   const frame=(choices,usage)=>`data: ${JSON.stringify({id:`r${turn}`,object:'chat.completion.chunk',created:1,model:'luna',choices,...(usage?{usage}:{})})}\n\n`;
-  res.writeHead(200,{'content-type':'text/event-stream'});res.end(frame([{index:0,delta:{role:'assistant',...delta},finish_reason:null}])+frame([{index:0,delta:{},finish_reason:first?'tool_calls':'stop'}])+frame([],{prompt_tokens:10,completion_tokens:5,total_tokens:15})+'data: [DONE]\n\n');return;
+  res.writeHead(200,{'content-type':'text/event-stream'});
+  res.write(frame([{index:0,delta:{role:'assistant',...delta},finish_reason:null}]));
+  const finish=()=>res.end(frame([{index:0,delta:{},finish_reason:first?'tool_calls':'stop'}])+frame([],{prompt_tokens:10,completion_tokens:5,total_tokens:15})+'data: [DONE]\n\n');
+  if(turn===2) finishPermissionReminder=finish;
+  else finish();
+  return;
  }
  res.setHeader('content-type','text/html');res.end('<!doctype html><title>Permission fixture</title><h1>Synthetic page</h1>');
 });
@@ -25,7 +31,12 @@ try{
  await mkdir('artifacts/user-scripts-guide',{recursive:true});await settings.locator('#userScriptsAlert').screenshot({path:'artifacts/user-scripts-guide/settings-alert.png'});await settings.screenshot({path:'artifacts/user-scripts-guide/settings-desktop.png',fullPage:true});await settings.setViewportSize({width:390,height:844});assert.equal(await settings.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await settings.screenshot({path:'artifacts/user-scripts-guide/settings-mobile.png',fullPage:true});
  await settings.evaluate(base=>chrome.storage.local.set({'xgoose.settings':{provider:'openai-compat',apiKeys:{'openai-compat':'synthetic-key'},baseUrls:{'openai-compat':base},model:'luna',thinking:false,analyticsEnabled:false,launcherVisibility:'always'}}),base);
  const page=await context.newPage();await page.goto(base);await page.locator('.toggle').click();await page.locator('[data-user-scripts-guide="banner"]').waitFor({state:'visible'});
- await page.locator('.in-text').fill('Read this website');await page.locator('.btn-send').click();await page.locator('[data-user-scripts-guide="inline"]').waitFor({state:'visible'});await page.waitForFunction(()=>document.querySelector('#xgoose-root')?.shadowRoot?.querySelector('.btn-send')?.disabled===false);
+ const inlineGuide=page.locator('[data-user-scripts-guide="inline"]');
+ await page.locator('.in-text').fill('Read this website');await page.locator('.btn-send').click();
+ await inlineGuide.waitFor({state:'visible'});
+ finishPermissionReminder();
+ await page.locator('.btn-share-image').waitFor({state:'visible'});
+ assert.equal(await inlineGuide.count(),1);
  assert.equal(requests.length,2);assert.ok(JSON.stringify(requests[0].messages).includes('Allow User Scripts is currently OFF'));const second=JSON.stringify(requests[1].messages);assert.ok(second.includes('Allow User Scripts is disabled'));assert.ok(second.includes(`chrome://extensions/?id=${id}`));assert.ok(second.includes('Below Site access'));
  await page.screenshot({path:'artifacts/user-scripts-guide/chat-disabled.png'});await page.locator('.panel').screenshot({path:'artifacts/user-scripts-guide/chat-guide.png'});
  const opened=context.waitForEvent('page');await page.locator('[data-user-scripts-guide="inline"]').getByRole('link',{name:'Open extension settings',exact:true}).click();const details=await opened;await details.waitForURL(`chrome://extensions/?id=${id}`);await details.locator('#allow-user-scripts cr-toggle').click();await page.bringToFront();await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await page.locator('[data-user-scripts-guide="banner"]').waitFor({state:'hidden'});await page.locator('[data-user-scripts-guide="inline"]').waitFor({state:'hidden'});
