@@ -1,7 +1,7 @@
 import { apiFetch, getAccount } from "@/shared/account";
 import type { MessageMap, NtfyAgentChannel, NtfyAgentStatus } from "@/shared/messages";
 import { withHostedSession } from "./hostedSession";
-import { isSafari } from "@/shared/host";
+import { hostCapabilities, isSafari } from "@/shared/host";
 
 let channelCache: { accountId: string; expiresAt: number; result: Promise<NtfyAgentStatus> } | undefined;
 
@@ -28,14 +28,33 @@ export async function listNtfyChannels(): Promise<NtfyAgentStatus> {
   return result;
 }
 
-export async function sendNtfy({ accountId, ...payload }: MessageMap["sw:ntfy_send"]["request"]) {
+function notificationSource(sender: chrome.runtime.MessageSender) {
+  const source = { browser: hostCapabilities.platform, locale: navigator.language };
+  const rawUrl = sender.url ?? sender.tab?.url;
+  if (!rawUrl || !URL.canParse(rawUrl)) return source;
+  const url = new URL(rawUrl);
+  const host = url.hostname.replace(/\.$/, "");
+  if (!/^https?:$/.test(url.protocol) || host.length > 253 || !host.includes(".") ||
+    /^\d+(?:\.\d+){3}$/.test(host) || /\.(?:local|localhost|internal|home\.arpa)$/.test(host)) return source;
+  url.username = url.password = url.search = url.hash = "";
+  if (url.href.length > 2048) return source;
+  const pageTitle = sender.tab?.url === rawUrl
+    ? sender.tab.title?.replace(/\s+/g, " ").trim().slice(0, 160)
+    : undefined;
+  return { ...source, url: url.href, pageTitle };
+}
+
+export async function sendNtfy(
+  { accountId, ...payload }: MessageMap["sw:ntfy_send"]["request"],
+  sender: chrome.runtime.MessageSender,
+) {
   if (!await supported()) throw new Error("ntfy notifications are available on desktop.");
   const response = await withHostedSession((account) => apiFetch<{ sent: true; id: string }>("/me/notifications/send", {
     method: "POST",
     bearer: account.accessToken,
     credentials: "omit",
     redirect: "error",
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ ...payload, source: notificationSource(sender) }),
     signal: AbortSignal.timeout(8000),
   }), { accountId });
   if (!response.ok) {
