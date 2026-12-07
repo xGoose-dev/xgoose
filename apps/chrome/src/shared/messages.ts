@@ -32,10 +32,13 @@ if(isSafari && documentNonce){
   reply(documentNonce);return true;
  });}
 }
+export type NtfyAgentChannel = { id: string; name: string };
+export type NtfyAgentStatus = { accountId?: string; channels: NtfyAgentChannel[] };
+
 export type MessageMap = {
-  "sw:ntfy_channels": { request: { accountId: string }; response: string[] };
+  "sw:ntfy_channels": { request: void; response: NtfyAgentStatus };
   "sw:ntfy_send": {
-    request: { accountId: string; channel: string; title: string; message: string };
+    request: { accountId: string; channelId: string; channelName: string; title: string; message: string };
     response: { sent: true; id: string };
   };
   "sw:search_web": {request:{query:string;requestId:string;accountId:string};response:import("./search").SearchReply};
