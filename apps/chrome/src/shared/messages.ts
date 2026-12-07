@@ -33,6 +33,11 @@ if(isSafari && documentNonce){
  });}
 }
 export type MessageMap = {
+  "sw:ntfy_channels": { request: { accountId: string }; response: string[] };
+  "sw:ntfy_send": {
+    request: { accountId: string; channel: string; title: string; message: string };
+    response: { sent: true; id: string };
+  };
   "sw:search_web": {request:{query:string;requestId:string;accountId:string};response:import("./search").SearchReply};
   "sw:search_abort": {request:{requestId:string};response:void};
   "sw:notification_status": {request:void;response:{supported:boolean;enabled:boolean}};
