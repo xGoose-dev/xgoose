@@ -104,7 +104,7 @@ try {
       let gatedTool;
       if (decision === "ntfy" && last.role === "user") {
         gatedTool = { name: "send_ntfy_notification", arguments: { channel: "Scheduled fixture", title: "Agent requested delivery", message: "The condition matched." } };
-      } else if (decision === "skip" && last.role === "user") {
+      } else if (decision === "skip" && last.role === "tool" && previousCall === "set_scheduled_notification") {
         gatedTool = { name: "send_ntfy_notification", arguments: { channel: "Scheduled fixture", title: "Suppressed fixture", message: "Should be skipped." } };
       } else if (decision === "skip" && previousCall === "send_ntfy_notification") {
         gatedTool = { name: "emit_notification", arguments: { title: "Suppressed fixture", message: "Should be skipped." } };
@@ -130,7 +130,7 @@ try {
         }
       }
       if (peerTask) await new Promise(resolve => setTimeout(resolve, 800));
-      const tool = fullTool ?? gatedTool ?? (decision && (last.role === "user" || previousCall === "emit_notification") ? { name: "set_scheduled_notification", arguments: { decision } }
+      const tool = fullTool ?? gatedTool ?? (decision && last.role === "user" ? { name: "set_scheduled_notification", arguments: { decision } }
         : task ? { name: "read_page", arguments: { format: "text", selector: "#evidence" } }
         : (creating || editedCron || profileLookup || deleting) && last.role === "user" ? { name: "list_scheduled_tasks", arguments: {} }
         : (creating && listed && !listedTask) || duplicate ? { name: "schedule_task", arguments: {
@@ -521,6 +521,9 @@ try {
   assert.ok(await worker.evaluate(() => scheduleFixture.requests.some(request =>
     request.messages.at(-1)?.role === "tool" &&
     request.messages.findLast(message => message.role === "assistant" && message.tool_calls)?.tool_calls?.[0]?.function?.name === "emit_notification")));
+  assert.ok(await worker.evaluate(() => scheduleFixture.requests.some(request =>
+    request.messages.at(-1)?.role === "tool" && request.messages.at(-1).content.includes('"skipped":true') &&
+    request.messages.findLast(message => message.role === "assistant" && message.tool_calls)?.tool_calls?.[0]?.function?.name === "send_ntfy_notification")));
   await expect(auditLog).toContainText("Agent notification decision · Stay silent");
   assert.equal(await worker.evaluate(() => scheduleFixture.ntfy.length), 2);
   for (const [rule, outcome] of [["inconclusive", "no_decision"], ["ntfy", "send"], ["send", "send"]]) {
@@ -530,7 +533,13 @@ try {
     await expect(jsTask).toContainText(`Notify only when · ${rule}`);
     await checkAgentDecision(outcome);
     if (outcome === "no_decision") assert.equal(await worker.evaluate(() => scheduleFixture.ntfy.length), 2);
-    if (rule === "ntfy") await expect.poll(() => worker.evaluate(() => scheduleFixture.ntfy.at(-1)?.title)).toBe("Agent requested delivery");
+    if (rule === "ntfy") {
+      assert.equal(await worker.evaluate(() => scheduleFixture.ntfy.at(-1)?.title), "Agent requested delivery");
+      assert.ok(await worker.evaluate(() => scheduleFixture.requests.some(request =>
+        request.messages.at(-1)?.role === "tool" && request.messages.at(-1).content.includes('"sent":true') &&
+        request.messages.at(-1).content.includes("fixture-receipt") &&
+        request.messages.findLast(message => message.role === "assistant" && message.tool_calls)?.tool_calls?.[0]?.function?.name === "send_ntfy_notification")));
+    }
   }
   await expect.poll(() => worker.evaluate(() => scheduleFixture.ntfy.length)).toBe(4);
   await expect.poll(() => worker.evaluate(() => scheduleFixture.telemetry.some(event =>

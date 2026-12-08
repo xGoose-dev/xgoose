@@ -19,7 +19,7 @@ import { emitScheduledTaskNotification } from "./notifications";
 import { nextScheduledRun } from "./scheduledCron";
 import { compileScheduledCondition } from "@/shared/scheduledCondition";
 import { defaultScheduledNtfyDestinations, listNtfyChannels, NtfyRequestError, notificationSource, publishNtfy, type NtfyPush, type NtfySource } from "./ntfy";
-import { NTFY_MESSAGE_MAX_BYTES, splitNtfyMessage } from "@/shared/ntfyMarkdown";
+import { formatNtfyMessage, NTFY_MESSAGE_MAX_BYTES, splitNtfyMessage } from "@/shared/ntfyMarkdown";
 import type { MessageMap } from "@/shared/messages";
 import { failureReason } from "@/shared/analytics";
 import { appendScheduledAudit } from "./scheduledAudit";
@@ -34,8 +34,9 @@ const TAB_KEY = "xgoose.scheduledRunTab";
 const AVAILABLE_SINCE_KEY = "xgoose.scheduledBrowserAvailableSince";
 const RUN_LIMIT_MS = 10 * 60_000;
 const NAVIGATION_RETRY_MS = 15_000;
+const NTFY_RETRY_MS = 15_000;
 
-type ActiveRun = { id: string; taskId: string; startedAt?: number; deferredNtfy?: NtfyDelivery[]; deadline: number; method?: "chat" | "temporary_tab"; trigger?: "cron" | "manual" };
+type ActiveRun = { id: string; taskId: string; startedAt?: number; deadline: number; method?: "chat" | "temporary_tab"; trigger?: "cron" | "manual" };
 type RunTab = {
   runId: string; tabId: number; claimed?: boolean; navigationAt?: number; mode?: "chat";
   chatUrl?: string; documentId?: string; browserDocumentId?: string; restoreAutoDiscardable?: boolean;
@@ -478,7 +479,7 @@ async function settle(state: State, run: ActiveRun, result?: ScheduledResult) {
     const condition = result?.condition;
     const triggered = !condition || condition === "matched";
     const decision = task.notifyWhen && result?.status === "completed"
-      ? result.notificationDecision ?? (run.deferredNtfy?.length ? "send" : undefined)
+      ? result.notificationDecision ?? (result.requestedNtfyChannelIds?.length ? "send" : undefined)
       : undefined;
     const actionable = triggered && (!task.notifyWhen || decision === "send");
     if (task.notifyWhen && result && triggered) {
@@ -490,10 +491,7 @@ async function settle(state: State, run: ActiveRun, result?: ScheduledResult) {
       if (condition === "matched") task.lastConditionMatchAt = finishedAt;
       audit(state, task, { action: "condition", runId: run.id, outcome: condition });
     }
-    if (result && actionable) {
-      if (run.deferredNtfy?.length) (state.deliveries ??= []).push(...run.deferredNtfy);
-      enqueueScheduledResult(state, task, run.id, result);
-    }
+    if (result && actionable) enqueueScheduledResult(state, task, run.id, result);
     const hasDelivery = state.deliveries?.some(delivery => delivery.schedule?.runId === run.id);
     const receipts = state.audit?.filter(event => event.runId === run.id && event.action === "alert" && event.method === "ntfy") ?? [];
     const ntfyAlert = receipts.some(receipt => receipt.outcome === "unavailable") ? "unavailable"
@@ -558,18 +556,18 @@ async function skipOfflineOccurrences(state: State, availableSince: number) {
   await saveState(state);
 }
 
-function enqueueNtfy(deliveries: NtfyDelivery[], { message, ...push }: NtfyPush, source: NtfySource, schedule?: NtfyDelivery["schedule"]): string {
+function enqueueNtfy(deliveries: NtfyDelivery[], { message, ...push }: NtfyPush, source: NtfySource, schedule?: NtfyDelivery["schedule"], delayMs = 0): string {
   const text = message.trim();
   if (!text) throw new Error("The ntfy message is empty.");
   const id = crypto.randomUUID();
-  deliveries.push({ id, push, source, parts: [text], nextPart: 0, attempts: 0, nextAttemptAt: Date.now(), schedule });
+  deliveries.push({ id, push, source, parts: [text], nextPart: 0, attempts: 0, nextAttemptAt: Date.now() + delayMs, schedule });
   return id;
 }
 
 function enqueueScheduledResult(state: State, task: ScheduledTask, runId: string, result: ScheduledResult) {
   const source = notificationSource({ url: task.url });
   for (const channel of taskNtfyDestinations(task)) {
-    if (result.queuedNtfyChannelIds?.includes(channel.channelId)) continue;
+    if (result.requestedNtfyChannelIds?.includes(channel.channelId)) continue;
     const title = result.status === "failed" ? `Failed: ${task.title}` : task.title;
     const messages = (result.notificationMessages ?? [result.text]).filter(message => message.trim());
     for (const [index, message] of messages.entries()) {
@@ -580,29 +578,56 @@ function enqueueScheduledResult(state: State, task: ScheduledTask, runId: string
   }
 }
 
-export async function queueNtfyNotification(
-  { scheduledRunId, scheduledDocumentId, ...push }: MessageMap["sw:ntfy_queue"]["request"], sender: chrome.runtime.MessageSender,
-) {
+const ntfyStatus = (error: unknown) => error instanceof NtfyRequestError ? error.status : 0;
+const retryNtfy = (status: number) => status === 0 || status === 409 || status === 429 || status >= 500;
+
+export async function sendAgentNtfyNotification(
+  { scheduledRunId, scheduledDocumentId, ...push }: MessageMap["sw:ntfy_notify"]["request"], sender: chrome.runtime.MessageSender,
+): Promise<MessageMap["sw:ntfy_notify"]["response"]> {
+  const schedule = scheduledRunId ? await serialized(async () => {
+    const state = await loadState();
+    const run = state.runs.find(run => run.id === scheduledRunId);
+    const tab = run && await getRunTab(run.id);
+    const task = state.tasks.find(task => task.id === run?.taskId);
+    if (!run || !task || !ownsScheduledDocument(tab, sender, scheduledDocumentId)) {
+      throw new Error("The scheduled task is no longer running on this page.");
+    }
+    return { taskId: task.id, runId: run.id, title: task.title };
+  }) : undefined;
+  const source = notificationSource(sender);
+  const message = formatNtfyMessage(push.message);
+  let retryReason: string | undefined;
+  if (new TextEncoder().encode(message).length <= NTFY_MESSAGE_MAX_BYTES) {
+    const receipt = await publishNtfy({ ...push, message }, source).catch(error => {
+      const status = ntfyStatus(error);
+      if (!retryNtfy(status) && status !== 413) throw error;
+      if (status !== 413) retryReason = failureReason(error);
+      return undefined;
+    });
+    if (receipt) {
+      if (schedule) await serialized(async () => {
+        const state = await loadState();
+        state.audit = appendScheduledAudit(state.audit, {
+          ...schedule, action: "alert", method: "ntfy", outcome: "sent", channelName: push.channelName,
+        });
+        await saveState(state);
+      });
+      return receipt;
+    }
+  }
   const id = await serialized(async () => {
     const state = await loadState();
-    let schedule: NtfyDelivery["schedule"];
-    let deferred: NtfyDelivery[] | undefined;
-    if (scheduledRunId) {
-      const run = state.runs.find(run => run.id === scheduledRunId);
-      const tab = run && await getRunTab(run.id);
-      const task = state.tasks.find(task => task.id === run?.taskId);
-      if (!run || !task || !ownsScheduledDocument(tab, sender, scheduledDocumentId)) {
-        throw new Error("The scheduled task is no longer running on this page.");
-      }
-      schedule = { taskId: task.id, runId: run.id, title: task.title };
-      if (task.notifyWhen) deferred = run.deferredNtfy ??= [];
+    const id = enqueueNtfy(state.deliveries ??= [], push, source, schedule, retryReason ? NTFY_RETRY_MS : 0);
+    if (schedule && retryReason) {
+      state.audit = appendScheduledAudit(state.audit, {
+        ...schedule, action: "alert", method: "ntfy", outcome: "retrying", channelName: push.channelName, reason: retryReason,
+      });
     }
-    const id = enqueueNtfy(deferred ?? (state.deliveries ??= []), push, notificationSource(sender), schedule);
     await saveState(state);
     return id;
   });
   nudgeNtfyDelivery();
-  return { queued: true as const, id };
+  return { queued: true, id };
 }
 
 let delivering = false;
@@ -667,13 +692,13 @@ async function processNtfyDelivery(): Promise<boolean> {
       message: delivery.parts[delivery.nextPart],
     }, delivery.source);
   } catch (error) {
-    const status = error instanceof NtfyRequestError ? error.status : 0;
+    const status = ntfyStatus(error);
     if (status === 409) {
       const current = await listNtfyChannels().catch(() => undefined);
       const channel = current?.channels.find(channel => channel.id === delivery.push.channelId);
       if (current?.accountId === delivery.push.accountId && channel) delivery.push.channelName = channel.name;
     }
-    failure = { reason: failureReason(error), retry: status === 0 || status === 409 || status === 429 || status >= 500 };
+    failure = { reason: failureReason(error), retry: retryNtfy(status) };
   }
 
   await serialized(async () => {
@@ -685,7 +710,7 @@ async function processNtfyDelivery(): Promise<boolean> {
       current.prepared = true;
     }
     const now = Date.now();
-    const backoff = failure ? Math.min(600_000, 15_000 * 2 ** Math.min(current.attempts, 6)) : 0;
+    const backoff = failure ? Math.min(600_000, NTFY_RETRY_MS * 2 ** Math.min(current.attempts, 6)) : 0;
     const finished = failure ? !failure.retry : current.nextPart + 1 === current.parts.length;
     if (failure?.retry) {
       current.push.channelName = delivery.push.channelName;

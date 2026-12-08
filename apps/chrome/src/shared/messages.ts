@@ -56,9 +56,9 @@ export type MessageMap = {
     };
     response: { sent: true; id: string };
   };
-  "sw:ntfy_queue": {
+  "sw:ntfy_notify": {
     request: MessageMap["sw:ntfy_send"]["request"] & { scheduledRunId?: string; scheduledDocumentId?: string };
-    response: { queued: true; id: string };
+    response: { sent: true; id: string } | { queued: true; id: string };
   };
   "sw:scheduled_list": { request: void; response: import("./scheduledTasks").ScheduledTaskList };
   "sw:scheduled_agent_list": {

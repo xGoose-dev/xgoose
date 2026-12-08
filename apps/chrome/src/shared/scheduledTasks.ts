@@ -64,7 +64,7 @@ export type ScheduledResult = {
   text: string;
   condition?: "waiting" | "matched" | "unchanged";
   notificationDecision?: ScheduledNotificationDecision;
-  queuedNtfyChannelIds?: string[];
+  requestedNtfyChannelIds?: string[];
   notificationMessages?: string[];
   browserNotification?: { title: string; message: string };
 };
