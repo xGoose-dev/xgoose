@@ -81,7 +81,7 @@ try {
         : latestUser.content.map(part => part.text ?? "").join("");
       const creationTitle = new Map([
         ["Create a recurring fixture task.", "Agent fixture"],
-        ["Create a task with default ntfy.", "Default Agent ntfy"],
+        ["Create a task with default ntfy at midnight Beijing time.", "Default Agent ntfy"],
         ["Create a task without notifications.", "No Agent notifications"],
       ]).get(userText);
       const creating = Boolean(creationTitle);
@@ -132,12 +132,12 @@ try {
         : task ? { name: "read_page", arguments: { format: "text", selector: "#evidence" } }
         : (creating || editedCron || profileLookup || deleting) && last.role === "user" ? { name: "list_scheduled_tasks", arguments: {} }
         : (creating && listed && !listedTask) || duplicate ? { name: "schedule_task", arguments: {
-          title: creationTitle ?? "Agent fixture", url: taskUrl, cron: "0 0 1 1 *", timezone: "UTC", createAnother: duplicate,
+          title: creationTitle ?? "Agent fixture", url: taskUrl, cron: "0 0 1 1 *", timezone: "Asia/Shanghai", createAnother: duplicate,
           prompt: !creationTitle || creationTitle === "Agent fixture" ? "Read the scheduled fixture webpage." : creationTitle,
           keepTabOpen: !creationTitle || creationTitle === "Agent fixture", notifyOnCompletion: creationTitle !== "No Agent notifications",
           ...(creationTitle === "No Agent notifications" ? { ntfyChannels: null } : {}),
         } }
-        : editedCron && listedTask ? { name: "update_scheduled_task", arguments: { id: listedTask, patch: { cron: editedCron } } }
+        : editedCron && listedTask ? { name: "update_scheduled_task", arguments: { id: listedTask, patch: { cron: editedCron, timezone: "Asia/Shanghai" } } }
         : deleteTarget ? { name: "delete_scheduled_task", arguments: { id: deleteTarget.id } }
           : null);
       const content = peerTask ? "SCHEDULED_PEER_EVIDENCE"
@@ -247,6 +247,8 @@ try {
   const savedTasks = () => worker.evaluate(async () =>
     (await chrome.storage.local.get("xgoose.scheduledTasks"))["xgoose.scheduledTasks"].tasks);
   const [originalTask] = await savedTasks();
+  const localTimezone = await worker.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  assert.equal(originalTask.timezone, localTimezone);
   async function sendFollowUp(text, expected = `Handled follow-up: ${text}`) {
     await expect(page.locator(".btn-stop.active")).toHaveCount(0);
     await prompt.fill(text);
@@ -263,6 +265,7 @@ try {
   const [updatedTask] = await savedTasks();
   assert.equal((await savedTasks()).length, 1);
   assert.equal(updatedTask.id, originalTask.id);
+  assert.equal(updatedTask.timezone, localTimezone);
   assert.equal(updatedTask.conversationId, originalChat);
   assert.equal(updatedTask.keepTabOpen, true);
   const followUpRequests = await worker.evaluate(() => scheduleFixture.requests);
@@ -783,12 +786,13 @@ try {
   await expect(auditLog.getByText("Task removed", { exact: false })).toHaveCount(4);
   assert.ok(!listPage.isClosed());
 
-  for (const request of ["Create a task with default ntfy.", "Create a task without notifications."]) {
+  for (const request of ["Create a task with default ntfy at midnight Beijing time.", "Create a task without notifications."]) {
     const creation = await sendFromFreshPage(taskUrl, request, "Interactive fixture answered.");
     await expect(creation.locator('[data-tool-name="schedule_task"].done')).toHaveCount(1);
     await creation.close();
   }
   assert.deepEqual((await savedTasks()).map(task => task.ntfyChannels), [["Scheduled fixture"], []]);
+  assert.deepEqual((await savedTasks()).map(task => task.timezone), ["Asia/Shanghai", localTimezone]);
   assert.equal(await worker.evaluate(() => scheduleFixture.channelCreations), 1);
 
   console.log("Scheduled tasks passed: list-before-save instructions, duplicate prevention, Agent updates and deletion, delete and run-now buttons, alarms, chat and tab recovery, audit and telemetry, in-extension ntfy setup, JS and Agent conditional delivery, and disable.");

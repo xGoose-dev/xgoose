@@ -1,6 +1,7 @@
 import { defineTool } from "@xgoose/core";
 import { send } from "@/shared/messages";
 import { scheduledTaskFields, taskNtfyDestinations, type ScheduledNotificationDecision, type ScheduledTask } from "@/shared/scheduledTasks";
+import { scheduledTimeZoneOverride } from "@/shared/scheduledTimeZone";
 import { z } from "zod";
 
 export const scheduledTaskInstructions = `# Scheduled tasks
@@ -16,13 +17,13 @@ function taskReceipt(task: ScheduledTask) {
     notifyWhen, notifyOnCompletion, enabled, nextRunAt: new Date(nextRunAt).toISOString() };
 }
 
-export function createScheduledTaskTools(sourceConversationId?: string) {
+export function createScheduledTaskTools(sourceConversationId?: string, userText?: string) {
   const create = defineTool({
     name: "schedule_task",
-    description: "Create a distinct recurring website task after checking list_scheduled_tasks for an equivalent one. For changes to an existing task, use update_scheduled_task. Use five-field cron and an IANA time zone. A JavaScript condition can send directly to ntfy or continue in the chat when matched.",
+    description: "Create a distinct recurring website task after checking list_scheduled_tasks for an equivalent one. For changes to an existing task, use update_scheduled_task. Use five-field cron with the requested clock time. A JavaScript condition can send directly to ntfy or continue in the chat when matched.",
     inputSchema: scheduledTaskFields.extend({
       url: scheduledTaskFields.shape.url.optional().describe("Website URL. Omit it to use the current page."),
-      timezone: scheduledTaskFields.shape.timezone.optional().describe("Use the IANA time zone specified by the user. If the user gives a time without a zone, omit this field so the time is interpreted in the browser's current time zone."),
+      timezone: scheduledTaskFields.shape.timezone.optional().describe("Time zone explicitly specified by the user. Times without a named zone use the browser's local time."),
       createAnother: z.boolean().optional().describe("Set true only when the user explicitly asks for a separate additional schedule for a website or chat that already has one."),
       ntfyChannels: scheduledTaskFields.shape.ntfyChannels.describe("Omit to use the account's default ntfy channel. Pass names only for channels the user selects, or null if the user asks for no ntfy notifications."),
       notifyWhen: scheduledTaskFields.shape.notifyWhen.describe("Condition stated by the user that the Agent should verify against the page before sending a browser or ntfy notification. Omit for automatic delivery. Use the JS trigger alone for direct JavaScript notifications."),
@@ -37,7 +38,7 @@ export function createScheduledTaskTools(sourceConversationId?: string) {
         ...input,
         sourceConversationId,
         url: input.url ?? location.href,
-        timezone: input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+        timezone: scheduledTimeZoneOverride(userText, input.timezone),
       });
       const receipt = taskReceipt(task);
       const wantsDefault = input.ntfyChannels === undefined && input.ntfyChannel === undefined;
@@ -58,10 +59,13 @@ export function createScheduledTaskTools(sourceConversationId?: string) {
     description: "Update an existing task whose listed entry has canUpdate set to true. Pass its ID and only the fields the user asked to change. All omitted fields are preserved. Use null to clear ntfyChannels, trigger, or notifyWhen.",
     inputSchema: z.object({
       id: z.string().uuid().describe("The existing task ID returned by list_scheduled_tasks."),
-      patch: scheduledTaskFields.partial().strict().describe("Only the changes the user requested. Use five-field cron and an IANA time zone when changing the schedule."),
+      patch: scheduledTaskFields.partial().strict().describe("Only the changes the user requested. Use five-field cron. Include a new time zone only when the user explicitly requests one."),
     }),
     label: () => "Update scheduled task",
-    execute: async ({ id, patch }) => taskReceipt(await send("sw:scheduled_save", { id, patch, sourceConversationId })),
+    execute: async ({ id, patch: { timezone, ...patch } }) => {
+      const override = scheduledTimeZoneOverride(userText, timezone);
+      return taskReceipt(await send("sw:scheduled_save", { id, patch: override ? { ...patch, timezone: override } : patch, sourceConversationId }));
+    },
   });
   const remove = defineTool({
     name: "delete_scheduled_task",

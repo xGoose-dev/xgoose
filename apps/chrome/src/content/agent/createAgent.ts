@@ -61,6 +61,7 @@ export async function createAgent(opts: {
   onScheduledNotification?: (decision: ScheduledNotificationDecision) => void;
   conversationId?: string;
   allowScheduledTaskCreation?: boolean;
+  scheduledTaskUserText?: string;
   notificationRunId?:string;
   notificationTabId?:number;
   peerTools?: XgooseBuiltTool[];
@@ -81,7 +82,7 @@ export async function createAgent(opts: {
     createSearchTool(searchAccountId),
     ...(ntfy ? createNtfyTool(ntfy, opts.onNtfyQueued, opts.scheduledRunId, opts.scheduledDocumentId) : []),
     ...(notifications?.enabled ? [createNotificationTool(opts.notificationRunId ?? crypto.randomUUID(), opts.notificationTabId, opts.deferBrowserNotification)] : []),
-    ...(canSchedule ? createScheduledTaskTools(opts.conversationId) : []),
+    ...(canSchedule ? createScheduledTaskTools(opts.conversationId, opts.scheduledTaskUserText) : []),
   ];
   if (opts.onScheduledNotification) {
     tools.push(createScheduledNotificationDecisionTool(opts.onScheduledNotification));

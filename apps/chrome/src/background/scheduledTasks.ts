@@ -244,7 +244,9 @@ export function saveScheduledTask(
     }
     const patch = "patch" in input ? scheduledTaskFields.partial().parse(input.patch) : undefined;
     if (patch && Object.keys(patch).length === 0) throw new Error("Specify what to change on the scheduled task.");
-    const fields = scheduledTaskFields.parse(patch ? { ...existing, ...patch } : input);
+    const fields = scheduledTaskFields.parse("patch" in input ? { ...existing, ...patch } : {
+      ...input, timezone: input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
     const url = new URL(fields.url);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
       throw new Error("Use a website URL starting with https:// or http://.");

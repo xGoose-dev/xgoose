@@ -297,7 +297,7 @@ async function bootstrap(): Promise<void> {
   // in flight is parked here and drained automatically once the current
   // turn finishes. `agentLoopActive` covers the gap *between* turns in the
   // drain loop so concurrent submissions don't kick off a second loop.
-  type PendingPrompt={text:string;images:ImageAttachment[]};
+  type PendingPrompt={text:string;images:ImageAttachment[];fromUser?:true};
   const queuedMessages: PendingPrompt[] = [];
   const queueLabel=(item:PendingPrompt)=>item.text+(item.images.length?` [${item.images.length} image(s)]`:"");
   let agentLoopActive = false;
@@ -694,7 +694,7 @@ async function bootstrap(): Promise<void> {
   //                          adding a user bubble so the UI stays clean).
   async function runAgentTurn(
     prompt: string,
-    opts: { hidden?: boolean; images?: ImageAttachment[]; peerMessage?: PeerMessage;
+    opts: { hidden?: boolean; images?: ImageAttachment[]; peerMessage?: PeerMessage; fromUser?: true;
       scheduled?: ScheduledChatTurn } = {},
   ): Promise<ScheduledResult | { status: "waiting" } | void> {
     if (running) return;
@@ -904,6 +904,7 @@ async function bootstrap(): Promise<void> {
         onScheduledNotification: scheduled?.notifyWhen ? decision => { scheduled.notificationDecision = decision; } : undefined,
         onNtfyQueued: scheduled ? channelId => { scheduled.queuedNtfyChannelIds.add(channelId); } : undefined,
         allowScheduledTaskCreation: !opts.hidden || !!scheduled,
+        scheduledTaskUserText: opts.fromUser ? prompt : undefined,
         notificationRunId: journalRunId, notificationTabId: peers.agent?.tabId ?? undefined,
         peerTools: peers.tools(), shouldYield: () => peers.waiting, onProviderResponse: async event => { await record(event); },
       });
@@ -1252,26 +1253,25 @@ async function bootstrap(): Promise<void> {
   // pill above the input; the drain loop below picks them up between
   // turns. `agentLoopActive` covers the brief gap *between* runAgentTurn
   // calls, so a second onSend can't accidentally start a parallel loop.
-  async function processQueue(initial?: string,images:ImageAttachment[]=[]): Promise<void> {
-    const item=initial?{text:initial,images}:undefined;
+  async function processQueue(initial?: PendingPrompt): Promise<void> {
     if (agentLoopActive || waitingSchedule) {
-      if (initial && initial.trim()) {
-        queuedMessages.push(item!);
+      if (initial?.text.trim()) {
+        queuedMessages.push(initial);
         panel.setQueuedMessages(queuedMessages.map(queueLabel));
       }
       return;
     }
     agentLoopActive = true;
     try {
-      if (initial && initial.trim()) {
-        await runAgentTurn(initial, { hidden: false,images });
+      if (initial?.text.trim()) {
+        await runAgentTurn(initial.text, { hidden: false, images: initial.images, fromUser: initial.fromUser });
       }
       // Keep waiting prompts in the shared queue so Stop and conversation
       // switches can discard every item that has not started yet.
       while (queuedMessages.length > 0) {
         const item = queuedMessages.shift()!;
         panel.setQueuedMessages(queuedMessages.map(queueLabel));
-        await runAgentTurn(item.text, { hidden: false,images:item.images });
+        await runAgentTurn(item.text, { hidden: false, images: item.images, fromUser: item.fromUser });
       }
     } finally {
       agentLoopActive = false;
@@ -1280,7 +1280,7 @@ async function bootstrap(): Promise<void> {
   }
 
   panel.onSend((prompt,images) => {
-    void processQueue(prompt,images).catch(error => {
+    void processQueue({ text: prompt, images: images ?? [], fromUser: true }).catch(error => {
       console.error("[xgoose] prompt queue failed", error);
       panel.addErrorMessage(`Error: ${describeTurnError(error)}`);
     });
@@ -1288,7 +1288,7 @@ async function bootstrap(): Promise<void> {
 
   panel.onSkillActionRun(async (action) => {
     if (!action.js || !await permissionGuide.check()) {
-      void processQueue(action.prompt);
+      void processQueue({ text: action.prompt, images: [] });
       return;
     }
     panel.addUserMessage(action.label);
