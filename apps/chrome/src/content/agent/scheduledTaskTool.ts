@@ -6,7 +6,7 @@ import { z } from "zod";
 export const scheduledTaskInstructions = `# Scheduled tasks
 Before creating or changing a scheduled task, call list_scheduled_tasks. Compare the requested website, purpose, schedule, and notification conditions with the existing tasks.
 If an equivalent task exists, report that task and its status without creating another. If the user wants to change an existing task, call update_scheduled_task with its ID and only the requested changes. If the task cannot be identified, report what you found and ask which task they mean before creating anything.
-Use schedule_task only for a distinct new task. Set createAnother only if the user explicitly requests a separate task. Confirm the result using the tool receipt.`;
+Use schedule_task only for a distinct new task. Set createAnother only if the user explicitly requests a separate task. When the user asks to delete a task, list the existing tasks and use delete_scheduled_task with the matching ID. Confirm the result using the tool receipt.`;
 
 function taskReceipt(task: ScheduledTask) {
   const { id, title, url, cron, timezone, missedRunPolicy, keepTabOpen, trigger,
@@ -44,7 +44,7 @@ export function createScheduledTaskTools(sourceConversationId?: string) {
   });
   const list = defineTool({
     name: "list_scheduled_tasks",
-    description: "List all saved scheduled tasks in this browser profile, including paused tasks and tasks from other pages or chats. Each entry indicates whether it can be updated here. Call before creating or updating a schedule.",
+    description: "List all saved scheduled tasks in this browser profile, including paused tasks and tasks from other pages or chats. Entries with canUpdate set to true can be updated or deleted here. Call before creating, updating, or deleting a schedule.",
     inputSchema: z.object({}),
     label: () => "Find scheduled tasks",
     execute: () => send("sw:scheduled_agent_list", { sourceConversationId }),
@@ -59,7 +59,14 @@ export function createScheduledTaskTools(sourceConversationId?: string) {
     label: () => "Update scheduled task",
     execute: async ({ id, patch }) => taskReceipt(await send("sw:scheduled_save", { id, patch, sourceConversationId })),
   });
-  return [create, list, update];
+  const remove = defineTool({
+    name: "delete_scheduled_task",
+    description: "Permanently delete a scheduled task the user asked to remove. Use the ID returned by list_scheduled_tasks for a matching entry with canUpdate set to true.",
+    inputSchema: z.object({ id: z.string().uuid().describe("The existing task ID returned by list_scheduled_tasks.") }),
+    label: () => "Delete scheduled task",
+    execute: ({ id }) => send("sw:scheduled_delete", { id, sourceConversationId }),
+  });
+  return [create, list, update, remove];
 }
 
 export function createScheduledNotificationDecisionTool(record: (decision: ScheduledNotificationDecision) => void) {

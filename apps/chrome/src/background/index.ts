@@ -96,7 +96,7 @@ registerRouter({
   "sw:scheduled_agent_list": ({ sourceConversationId }, sender) => listAgentScheduledTasks(sourceConversationId, sender),
   "sw:scheduled_flag": ({ enabled }, sender) => setScheduledTasksFlag(enabled, sender),
   "sw:scheduled_save": saveScheduledTask,
-  "sw:scheduled_delete": ({ id }, sender) => deleteScheduledTask(id, sender),
+  "sw:scheduled_delete": deleteScheduledTask,
   "sw:scheduled_enabled": ({ id, enabled }, sender) => setScheduledTaskEnabled(id, enabled, sender),
   "sw:scheduled_claim": (payload, sender) => claimScheduledRun(sender, payload),
   "sw:scheduled_bind_chat": ({ id, conversationId, documentId }, sender) => bindScheduledConversation(id, conversationId, sender, documentId),

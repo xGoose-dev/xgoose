@@ -3,6 +3,7 @@ import {bindDocumentAppearance} from "@/shared/appearance";
 import {createAppearanceUsage,normalizeState} from "@xgoose/ui";
 import {HOSTED_AUTH_STOPPED,isHostedAuthStopped} from '@/shared/hosted';
 import { executeScheduledTask, scheduledAgentPrompt } from "./scheduledRun";
+import { renderScheduledTaskActions } from "./scheduledTaskActions";
 import { matchesTaskPage, scheduledTasksEnabled, type ScheduledNotificationDecision, type ScheduledResult, type ScheduledRun } from "@/shared/scheduledTasks";
 import {PagePeers} from './peers';
 import {receivePeerResult} from '../../../../packages/core/src/peerAgents';
@@ -113,7 +114,12 @@ async function bootstrap(): Promise<void> {
   if(isAgentPage())await bindDocumentAppearance("peer");
   await initializeLocale();
   installAppearanceFont(chrome.runtime.getURL("fonts/notebook.ttf"));
-  const panel = createPanel({imageUploads:true,visualViewport:isSafari,editableSkills:!isSafari});
+  let currentConvoId: string | null = null;
+  const panel = createPanel({
+    imageUploads: true, visualViewport: isSafari, editableSkills: !isSafari,
+    renderToolOutput: (name, output) => name === "list_scheduled_tasks" && Array.isArray(output)
+      ? renderScheduledTaskActions(output, currentConvoId ?? undefined) : undefined,
+  });
   localizeRoot(document.querySelector("#xgoose-root")!.shadowRoot!);
   const permissionGuide=isSafari ? {check:async()=>false,setBuiltinSite:(_value:boolean)=>{}} : mountUserScriptsGuide(()=>{resetBridgeReadiness();resetInjectedSkills();void refreshSkills();});
   if(isSafari) void send("sw:host_progress",{kind:"page"});
@@ -268,7 +274,6 @@ async function bootstrap(): Promise<void> {
   };
   let conversationMessages: any[] = [];
   let toolCards = new Map<string, ReturnType<Panel["addToolCard"]>>();
-  let currentConvoId: string | null = null;
   let conversationEpoch = 0;
   const scheduledDocumentId = crypto.randomUUID();
   let pendingScheduledTurn: { id: string; controller: AbortController } | undefined;

@@ -124,8 +124,12 @@ function sameSite(expected: string, actual?: string): boolean {
   return !!actual && URL.canParse(actual) && new URL(expected).origin === new URL(actual).origin;
 }
 
+function isSettingsPage(sender: chrome.runtime.MessageSender): boolean {
+  return sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL("options.html");
+}
+
 function requireSettingsPage(sender: chrome.runtime.MessageSender) {
-  if (sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL("options.html")) {
+  if (!isSettingsPage(sender)) {
     throw new Error("Manage scheduled tasks in xgoose settings.");
   }
 }
@@ -229,7 +233,7 @@ export function saveScheduledTask(
 ): Promise<ScheduledTask> {
   return serialized(async () => {
     if (!await scheduledTasksEnabled()) throw new Error("Enable scheduled tasks in xgoose settings.");
-    const fromSettings = sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL("options.html");
+    const fromSettings = isSettingsPage(sender);
     if (!fromSettings) requireSitePage(sender);
     const state = await loadState();
     const index = state.tasks.findIndex(task => task.id === input.id);
@@ -336,13 +340,20 @@ export function setScheduledTaskEnabled(id: string, enabled: boolean, sender: ch
   });
 }
 
-export function deleteScheduledTask(id: string, sender: chrome.runtime.MessageSender) {
-  requireSettingsPage(sender);
+export function deleteScheduledTask(
+  { id, sourceConversationId }: MessageMap["sw:scheduled_delete"]["request"],
+  sender: chrome.runtime.MessageSender,
+): Promise<MessageMap["sw:scheduled_delete"]["response"]> {
+  const fromSettings = isSettingsPage(sender);
+  if (!fromSettings) requireSitePage(sender);
   return serialized(async () => {
     if (!await scheduledTasksEnabled()) throw new Error("Enable scheduled tasks in xgoose settings.");
     const state = await loadState();
     const task = state.tasks.find(task => task.id === id);
-    if (!task) return;
+    if (!task) return { id, deleted: false };
+    if (!fromSettings && !agentCanManage(task, sender.url, sourceConversationId)) {
+      throw new Error("This scheduled task is unavailable in the current chat.");
+    }
     audit(state, task, { action: "deleted" });
     const active = state.runs.find(run => run.taskId === id);
     if (active) await settle(state, active);
@@ -350,6 +361,7 @@ export function deleteScheduledTask(id: string, sender: chrome.runtime.MessageSe
     await saveState(state);
     await chrome.storage.session.remove(creatorTabKey(id));
     nudgeScheduler();
+    return { id, deleted: true, title: task.title };
   });
 }
 

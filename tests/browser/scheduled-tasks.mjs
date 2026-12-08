@@ -79,12 +79,16 @@ try {
         : latestUser.content.map(part => part.text ?? "").join("");
       const creating = userText === "Create a recurring fixture task.";
       const profileLookup = userText === "List the saved fixture schedules.";
+      const deleting = userText === "Delete the parallel JavaScript digest schedule.";
       const editFromAnotherPage = userText === "Update the existing alert from another page on the same site.";
       const editedCron = new Map([["把之前那个改成一月二号。", "0 0 2 1 *"], ["还是之前那个，改成每分钟。", "* * * * *"],
         ["Update the existing alert from another page on the same site.", "0 0 3 1 *"]]).get(userText);
       const previousCall = body.messages.findLast(message => message.role === "assistant" && message.tool_calls)?.tool_calls?.[0]?.function?.name;
       const listed = last.role === "tool" && previousCall === "list_scheduled_tasks";
       const listedContent = listed ? JSON.stringify(last.content) : "";
+      const deleteTarget = deleting && listed
+        ? JSON.parse(last.content.split("\n", 1)[0]).find(task => task.title === "Parallel JavaScript digest")
+        : undefined;
       const listedTask = listedContent.includes(editFromAnotherPage ? "Direct JavaScript alert" : "Agent fixture")
         ? listedContent.match(/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/)?.[0]
         : undefined;
@@ -119,9 +123,10 @@ try {
       if (peerTask) await new Promise(resolve => setTimeout(resolve, 800));
       const tool = fullTool ?? gatedTool ?? (decision && (last.role === "user" || previousCall === "emit_notification") ? { name: "set_scheduled_notification", arguments: { decision } }
         : task ? { name: "read_page", arguments: { format: "text", selector: "#evidence" } }
-        : (creating || editedCron || profileLookup) && last.role === "user" ? { name: "list_scheduled_tasks", arguments: {} }
+        : (creating || editedCron || profileLookup || deleting) && last.role === "user" ? { name: "list_scheduled_tasks", arguments: {} }
         : (creating && listed && !listedTask) || duplicate ? { name: "schedule_task", arguments: { title: "Agent fixture", url: taskUrl, prompt: "Read the scheduled fixture webpage.", cron: "0 0 1 1 *", timezone: "UTC", keepTabOpen: true, notifyOnCompletion: true, createAnother: duplicate } }
         : editedCron && listedTask ? { name: "update_scheduled_task", arguments: { id: listedTask, patch: { cron: editedCron } } }
+        : deleteTarget ? { name: "delete_scheduled_task", arguments: { id: deleteTarget.id } }
           : null);
       const content = peerTask ? "SCHEDULED_PEER_EVIDENCE"
         : fullAgent && previousCall === "send_ntfy_notification" ? "Full scheduled Agent completed."
@@ -181,7 +186,7 @@ try {
   await expect.poll(async () => (await getChats()).length).toBe(1);
   const originalChat = (await getChats())[0].id;
   assert.ok(!(await worker.evaluate(() => scheduleFixture.requests[0].tools)).some(tool =>
-    /^(schedule_task|list_scheduled_tasks|update_scheduled_task)$/.test(tool.function.name)));
+    /^(schedule_task|list_scheduled_tasks|update_scheduled_task|delete_scheduled_task)$/.test(tool.function.name)));
 
   await flag.check();
   await expect(controls).toBeVisible();
@@ -661,9 +666,10 @@ try {
     await fresh.locator(".in-text").fill(text);
     await fresh.locator(".btn-send").click();
     await expect(fresh.locator(".msg-ai").last()).toContainText(expectedAnswer);
-    await fresh.close();
+    return fresh;
   }
-  await sendFromFreshPage("https://other.fixture.test/", "List the saved fixture schedules.", "Interactive fixture answered.");
+  const unrelated = await sendFromFreshPage("https://other.fixture.test/", "List the saved fixture schedules.", "Interactive fixture answered.");
+  await unrelated.close();
   const profileList = await worker.evaluate(() => {
     const request = scheduleFixture.requests.findLast(request => request.messages.at(-1)?.role === "tool" &&
       request.messages.some(message => message.role === "user" && JSON.stringify(message.content).includes("List the saved fixture schedules.")));
@@ -675,7 +681,9 @@ try {
   assert.ok(profileList.every(task => !Object.hasOwn(task, "prompt")));
 
   const updatePrompt = "Update the existing alert from another page on the same site.";
-  await sendFromFreshPage(new URL("/another-section", taskUrl).href, updatePrompt, `Handled follow-up: ${updatePrompt}`);
+  const anotherSection = new URL("/another-section", taskUrl).href;
+  const editingPage = await sendFromFreshPage(anotherSection, updatePrompt, `Handled follow-up: ${updatePrompt}`);
+  await editingPage.close();
   assert.deepEqual((await savedTasks()).map(task => [task.id, task.cron]), [
     [initialTasks[0].id, "0 0 3 1 *"], [initialTasks[1].id, initialTasks[1].cron],
   ]);
@@ -695,7 +703,34 @@ try {
   await ntfyFlag.check();
   await expect(channel).toContainText("Scheduled fixture");
 
-  console.log("Scheduled tasks passed: list-before-save instructions, duplicate prevention, same-ID Agent updates, alarms, chat and tab recovery, audit and telemetry, in-extension ntfy setup, JS and Agent conditional delivery, and disable.");
+  await flag.check();
+  await expect(controls).toBeVisible();
+  const deletionPrompt = "Delete the parallel JavaScript digest schedule.";
+  const blocked = await sendFromFreshPage("https://other.fixture.test/", deletionPrompt, "Interactive fixture answered.");
+  await expect(blocked.locator('[data-tool-name="delete_scheduled_task"] .tool-sub').last()).toHaveText("This scheduled task is unavailable in the current chat.");
+  await blocked.close();
+  assert.ok((await savedTasks()).some(task => task.id === initialTasks[1].id));
+  const deletedByAgent = await sendFromFreshPage(anotherSection, deletionPrompt, "Interactive fixture answered.");
+  await expect(deletedByAgent.locator('[data-tool-name="delete_scheduled_task"].done')).toHaveCount(1);
+  await deletedByAgent.close();
+  assert.deepEqual((await savedTasks()).map(task => task.id), [initialTasks[0].id]);
+
+  const listPage = await sendFromFreshPage(anotherSection, "List the saved fixture schedules.", "Interactive fixture answered.");
+  await listPage.locator(".steps-hdr").last().click();
+  await listPage.locator('[data-tool-name="list_scheduled_tasks"] .tool-hdr').last().click();
+  const deleteButton = listPage.getByRole("button", { name: "Delete Direct JavaScript alert" });
+  listPage.once("dialog", dialog => dialog.dismiss());
+  await deleteButton.click();
+  assert.equal((await savedTasks()).length, 1);
+  listPage.once("dialog", dialog => dialog.accept());
+  await deleteButton.click();
+  await expect(listPage.getByRole("status").filter({ hasText: "Task deleted." })).toBeVisible();
+  await expect(jsTask).toHaveCount(0);
+  await expect.poll(() => worker.evaluate(name => chrome.alarms.get(name), alarmName)).toBe(undefined);
+  await expect(auditLog.getByText("Task removed", { exact: false })).toHaveCount(4);
+  assert.ok(!listPage.isClosed());
+
+  console.log("Scheduled tasks passed: list-before-save instructions, duplicate prevention, Agent updates and deletion, delete button, alarms, chat and tab recovery, audit and telemetry, in-extension ntfy setup, JS and Agent conditional delivery, and disable.");
 } finally {
   await context.close();
   await rm(profile, { recursive: true, force: true });
