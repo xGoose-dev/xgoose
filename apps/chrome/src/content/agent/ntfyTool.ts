@@ -11,7 +11,7 @@ export function createNtfyTool({ accountId, channels }: NtfyAgentStatus, onQueue
 
   return [defineTool({
     name: "send_ntfy_notification",
-    description: "Queue a notification for an ntfy channel by name. Call again for another notification or channel. " + NTFY_MARKDOWN_GUIDANCE,
+    description: "Queue a notification for a named ntfy channel.",
     inputSchema: z.object({
       channel: z.enum([first, ...rest]),
       title: z.string().trim().min(1).max(80),

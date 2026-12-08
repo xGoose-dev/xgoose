@@ -101,7 +101,7 @@ registerRouter({
   "sw:scheduled_claim": (payload, sender) => claimScheduledRun(sender, payload),
   "sw:scheduled_bind_chat": ({ id, conversationId, documentId }, sender) => bindScheduledConversation(id, conversationId, sender, documentId),
   "sw:scheduled_tab_ready": (_payload, sender) => noteScheduledTabReady(sender),
-  "sw:scheduled_finish": ({ id, result, documentId }, sender) => finishScheduledRun(id, result, sender, documentId),
+  "sw:scheduled_finish": finishScheduledRun,
   "sw:search_web": searchWeb,
   "sw:search_abort": abortSearch,
   "sw:notification_status": notificationStatus,

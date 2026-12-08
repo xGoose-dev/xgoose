@@ -92,10 +92,6 @@ const calendarInput = z.object({
   return days >= 0 && days <= 31;
 }, "Use an inclusive date range of one to 32 days.");
 
-function operation(summary, input, handler) {
-  return fn({ summary, input, handler: (args) => handler(input.parse(args ?? {})) });
-}
-
 function matrixSource() {
   return new URL("/search", location.origin).href;
 }
@@ -333,26 +329,26 @@ async function lookupAirports({ query, limit }) {
 }
 
 export default defineSkill({
-  searchFlights: operation(
-    "Search ITA Matrix cash fares for one-way, round-trip, multi-city or open-jaw travel. Enter one leg per direction or city pair. Prices cover the whole itinerary for all passengers.",
-    z.object({ ...searchOptions, legs: z.array(leg).min(1).max(6), limit: z.number().int().min(1).max(25).default(8) }).strict(),
-    searchFlights,
-  ),
-  searchCalendar: operation(
-    "Return the lowest available Matrix quote for each priced departure day, for a one-way or round-trip fare calendar.",
-    calendarInput,
-    searchCalendar,
-  ),
-  getItineraryDetails: operation(
-    "Retrieve fare construction, fare basis, booking classes, taxes and aircraft for a ranked result from a search in this tab.",
-    z.object({ searchId: z.string().uuid(), rank: z.number().int().min(1) }).strict(),
-    itineraryDetails,
-  ),
-  lookupAirports: operation(
-    "Resolve airport and metropolitan-area IATA codes through Matrix autocomplete.",
-    z.object({ query: z.string().trim().min(2), limit: z.number().int().min(1).max(20).default(8) }).strict(),
-    lookupAirports,
-  ),
+  searchFlights: fn({
+    summary: "Search ITA Matrix cash fares for one-way, round-trip, multi-city or open-jaw travel. Enter one leg per direction or city pair. Prices cover the whole itinerary for all passengers.",
+    input: z.object({ ...searchOptions, legs: z.array(leg).min(1).max(6), limit: z.number().int().min(1).max(25).default(8) }).strict(),
+    handler: searchFlights,
+  }),
+  searchCalendar: fn({
+    summary: "Return the lowest available Matrix quote for each priced departure day, for a one-way or round-trip fare calendar.",
+    input: calendarInput,
+    handler: searchCalendar,
+  }),
+  getItineraryDetails: fn({
+    summary: "Retrieve fare construction, fare basis, booking classes, taxes and aircraft for a ranked result from a search in this tab.",
+    input: z.object({ searchId: z.string().uuid(), rank: z.number().int().min(1) }).strict(),
+    handler: itineraryDetails,
+  }),
+  lookupAirports: fn({
+    summary: "Resolve airport and metropolitan-area IATA codes through Matrix autocomplete.",
+    input: z.object({ query: z.string().trim().min(2), limit: z.number().int().min(1).max(20).default(8) }).strict(),
+    handler: lookupAirports,
+  }),
 }, {
   instructions: "Open either ITA Matrix host to use its live data. Use lookupAirports when a city or airport is ambiguous. Apply routing and extension codes to each direction where they should take effect. Use getItineraryDetails for fare basis and booking class. A result price is a Matrix cash fare for the requested passenger party and itinerary. Pass timeoutMs: 90000 to skill_call for searchFlights and searchCalendar to allow time for Matrix pricing. Source: https://support.google.com/faqs/faq/1739451?hl=en",
 });

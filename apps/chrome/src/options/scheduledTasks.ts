@@ -127,7 +127,7 @@ export function mountScheduledTasks() {
       row.append(rule);
     }
     if (task.keepTabOpen) row.append(label("div", translate("Prepare task tab on enable"), "hint"));
-    if (task.notifyOnCompletion === false) row.append(label("div", translate("Browser notifications off for this task"), "hint"));
+    if (task.notifyOnCompletion === false) row.append(label("div", translate("Browser completion notifications off for this task"), "hint"));
     if (task.lastRun) {
       const { result, finishedAt, alert } = task.lastRun;
       const details = document.createElement("details");

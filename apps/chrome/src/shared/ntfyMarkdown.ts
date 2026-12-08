@@ -80,7 +80,12 @@ export function splitNtfyMessage(text: string, maxBytes = NTFY_MESSAGE_MAX_BYTES
     const paragraph = window.lastIndexOf("\n\n");
     const line = window.lastIndexOf("\n");
     const space = window.lastIndexOf(" ");
-    const boundary = [paragraph, line, fence ? -1 : space].find(position => position >= window.length / 2);
+    const marker = markers[cursor];
+    const openingOnly = !fence && marker?.index === offset && line <= marker[0].length;
+    // A complete line keeps a Markdown link together even when it uses most of a part.
+    const boundary = paragraph >= window.length / 2 ? paragraph
+      : line >= 0 && !openingOnly ? line
+      : !fence && space >= window.length / 2 ? space : undefined;
     let end = hasMore ? offset + (boundary === undefined ? window.length : boundary + 1) : message.length;
     while (cursor < markers.length && markers[cursor].index < end) {
       const marker = markers[cursor];

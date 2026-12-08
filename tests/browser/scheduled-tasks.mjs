@@ -291,9 +291,9 @@ try {
 
   // The next execution must use the same tab and chat, even when alerts are disabled.
   await scheduled.getByRole("button", { name: "Edit" }).click();
-  await options.getByLabel("Send browser notifications").uncheck();
+  await options.getByLabel("Send browser completion notifications").uncheck();
   await options.getByRole("button", { name: "Save task" }).click();
-  await expect(scheduled).toContainText("Browser notifications off for this task");
+  await expect(scheduled).toContainText("Browser completion notifications off for this task");
   const forceDue = () => worker.evaluate(async () => {
     const key = "xgoose.scheduledTasks";
     const state = (await chrome.storage.local.get(key))[key];
@@ -371,7 +371,7 @@ try {
   await scheduled.getByRole("button", { name: "Edit" }).click();
   await options.getByLabel("Website URL").fill("https://schedule.fixture.test/redirect");
   await options.getByLabel("Prepare task tab on enable").uncheck();
-  await options.getByLabel("Send browser notifications").check();
+  await options.getByLabel("Send browser completion notifications").check();
   await options.getByRole("button", { name: "Save task" }).click();
   await expect(scheduled).toContainText("https://schedule.fixture.test/redirect");
   await expect.poll(protectedTab).toBe(true);
@@ -416,7 +416,7 @@ try {
   await options.getByLabel("Prompt or notification message").fill("Condition matched on the fixture page.");
   await options.getByLabel("Cron expression").fill("0 0 1 1 *");
   await options.getByLabel("Time zone").fill("UTC");
-  await options.getByLabel("Send browser notifications").uncheck();
+  await options.getByLabel("Send browser completion notifications").uncheck();
   const taskChannel = options.getByLabel("ntfy channel", { exact: true });
   await expect(taskChannel.locator("option", { hasText: "Scheduled fixture" })).toHaveCount(1);
   await taskChannel.selectOption("Scheduled fixture");
@@ -542,12 +542,32 @@ try {
     },
   }), { message: digests, url: taskUrl });
   assert.ok(multi?.id || multi?.value?.id, JSON.stringify(multi));
+  const secondPage = await context.newPage();
+  await secondPage.goto(taskUrl);
+  await secondPage.locator("#xgoose-root").waitFor({ state: "attached" });
+  if (await secondPage.locator(".toggle").isVisible()) await secondPage.locator(".toggle").click();
+  await secondPage.locator(".in-text").fill("Open a second retained fixture chat.");
+  await secondPage.locator(".btn-send").click();
+  await expect(secondPage.locator(".msg-ai").last()).toContainText("Interactive fixture answered.");
+  await expect.poll(async () => (await getChats()).some(chat => chat.id !== replacementChat)).toBe(true);
+  const secondChatId = (await getChats()).find(chat => chat.id !== replacementChat).id;
+  await worker.evaluate(async conversationId => {
+    const key = "xgoose.scheduledTasks";
+    const state = (await chrome.storage.local.get(key))[key];
+    state.tasks[1].conversationId = conversationId;
+    await chrome.storage.local.set({ [key]: state });
+  }, secondChatId);
+  await section.locator("article").filter({ hasText: "Parallel JavaScript digest" }).getByRole("button", { name: "Enable" }).click();
+  await expect.poll(() => worker.evaluate(async () => {
+    const key = "xgoose.scheduledKeptTabs";
+    const entries = Object.values((await chrome.storage.session.get(key))[key] ?? {});
+    return new Set(entries.map(entry => entry.tabId)).size;
+  })).toBe(2);
   await page.close();
+  await secondPage.close();
   const wake = await worker.evaluate(async () => {
     const key = "xgoose.scheduledTasks";
     const state = (await chrome.storage.local.get(key))[key];
-    state.tasks[1].enabled = true;
-    state.tasks[1].conversationId = crypto.randomUUID();
     for (const task of state.tasks) task.nextRunAt = Date.now() - 1000;
     await chrome.storage.local.set({ [key]: state });
     return (await chrome.windows.create({ focused: false, url: "about:blank" })).id;
@@ -578,7 +598,6 @@ try {
         .map(request => request.messages.slice(-3))));
       throw error;
     });
-  await worker.evaluate(id => chrome.windows.remove(id), wake);
   const alarmState = await worker.evaluate(async () => {
     const { audit } = (await chrome.storage.local.get("xgoose.scheduledTasks"))["xgoose.scheduledTasks"];
     return audit.slice(-32);
@@ -590,6 +609,20 @@ try {
     Math.min(...events.filter(event => event.action === "finished").map(event => event.at)));
   await expect.poll(async () => (await savedTasks()).map(task => task.lastRun.ntfyAlert), { timeout: 75_000 }).toEqual(["sent", "sent"]);
   const delivered = (await worker.evaluate(() => scheduleFixture.ntfy)).slice(beforeFull);
+  await expect.poll(() => worker.evaluate(async url => {
+    const tabs = await chrome.tabs.query({});
+    const retained = tabs.find(tab => tab.url === url);
+    return retained?.autoDiscardable === false;
+  }, new URL("?scheduled-spa=1", taskUrl).href)).toBe(true).catch(async error => {
+    console.error("Retained SPA state", await worker.evaluate(async () => {
+      const tabs = (await chrome.tabs.query({})).map(({ id, url, autoDiscardable, groupId }) => ({ id, url, autoDiscardable, groupId }));
+      const kept = (await chrome.storage.session.get("xgoose.scheduledKeptTabs"))["xgoose.scheduledKeptTabs"];
+      const { tasks, audit } = (await chrome.storage.local.get("xgoose.scheduledTasks"))["xgoose.scheduledTasks"];
+      return { tabs, kept, tasks: tasks.map(({ id, resolvedUrl }) => ({ id, resolvedUrl })), audit: audit.slice(-16) };
+    }));
+    throw error;
+  });
+  await worker.evaluate(id => chrome.windows.remove(id), wake);
   const ntfyAgentRequest = await worker.evaluate(() => scheduleFixture.requests.find(request =>
     request.messages.at(-1)?.role === "user" && JSON.stringify(request.messages.at(-1).content).includes("Exercise the full scheduled Agent.")));
   assert.match(JSON.stringify(ntfyAgentRequest.messages.at(-1).content), /4096 UTF-8 bytes/);

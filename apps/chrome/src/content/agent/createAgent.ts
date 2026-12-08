@@ -54,7 +54,6 @@ function getFetchImpl(): ReturnType<typeof createChromeProviderFetch> {
 export async function createAgent(opts: {
   settings: Settings;
   reminder?: string | null;
-  scheduledRun?: boolean;
   scheduledRunId?: string;
   scheduledDocumentId?: string;
   deferBrowserNotification?: (input: { title: string; message: string }) => void;
@@ -84,7 +83,7 @@ export async function createAgent(opts: {
     ...(notifications?.enabled ? [createNotificationTool(opts.notificationRunId ?? crypto.randomUUID(), opts.notificationTabId, opts.deferBrowserNotification)] : []),
     ...(canSchedule ? createScheduledTaskTools(opts.conversationId) : []),
   ];
-  if (opts.scheduledRun && opts.onScheduledNotification) {
+  if (opts.onScheduledNotification) {
     tools.push(createScheduledNotificationDecisionTool(opts.onScheduledNotification));
   }
   const fetchProvider=opts.settings.provider==="xgoose-hosted"?createChromeProviderFetch({hostedAccountId:coreSettings.hostedAccountId}):getFetchImpl();
@@ -103,7 +102,7 @@ export async function createAgent(opts: {
     },
     tools,
     // The scheduler already supplies a wall-clock deadline for each run.
-    maxSteps: opts.scheduledRun ? Number.POSITIVE_INFINITY : undefined,
+    maxSteps: opts.scheduledRunId ? Number.POSITIVE_INFINITY : undefined,
     reminder: canSchedule ? [opts.reminder, scheduledTaskInstructions].filter(Boolean).join("\n\n") : opts.reminder,
     capabilities: hostCapabilities,
     shouldYield: opts.shouldYield,

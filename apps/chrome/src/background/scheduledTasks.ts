@@ -152,8 +152,8 @@ function equivalentSchedule(left: ScheduledTask, right: ScheduledTask): boolean 
     (left.notifyOnCompletion ?? true) === (right.notifyOnCompletion ?? true);
 }
 
-function nudgeScheduler(scheduledAt?: number, prepare: boolean | string = false) {
-  void serialized(() => pump(scheduledAt, prepare)).catch(error => console.warn("[xgoose] scheduled tasks", error));
+function nudgeScheduler(scheduledAt?: number, prepareTaskId?: string) {
+  void serialized(() => pump(scheduledAt, prepareTaskId)).catch(error => console.warn("[xgoose] scheduled tasks", error));
 }
 
 export function installScheduledTaskEvents() {
@@ -198,7 +198,10 @@ export async function listAgentScheduledTasks(conversationId: string | undefined
     return {
       id: task.id, title: task.title, url: task.url, cron: task.cron, timezone: task.timezone,
       enabled: task.enabled, ntfyChannels: taskNtfyDestinations(task).map(channel => channel.channelName),
-      canUpdate, ...(canUpdate ? { prompt: task.prompt.slice(0, 240) } : {}),
+      canUpdate, ...(canUpdate ? {
+        prompt: task.prompt.slice(0, 240), notifyWhen: task.notifyWhen,
+        trigger: task.trigger && { ...task.trigger, code: task.trigger.code?.slice(0, 240) },
+      } : {}),
     };
   });
 }
@@ -216,7 +219,7 @@ export function setScheduledTasksFlag(enabled: boolean, sender: chrome.runtime.M
       await saveState(state);
     }
     await chrome.storage.local.set({ [SCHEDULED_TASKS_FLAG]: enabled });
-    await pump(undefined, enabled);
+    await pump(undefined, enabled ? "all" : undefined);
   });
 }
 
@@ -301,7 +304,7 @@ export function saveScheduledTask(
     if (active) await settle(state, active);
     else await saveState(state);
     const prepare = task.enabled && task.keepTabOpen && (!existing?.keepTabOpen || !existing.enabled || existing.url !== task.url);
-    nudgeScheduler(undefined, prepare ? task.url : false);
+    nudgeScheduler(undefined, prepare ? task.id : undefined);
     return task;
   });
 }
@@ -329,7 +332,7 @@ export function setScheduledTaskEnabled(id: string, enabled: boolean, sender: ch
     const active = !enabled && state.runs.find(run => run.taskId === id);
     if (active) await settle(state, active);
     else await saveState(state);
-    nudgeScheduler(undefined, enabled && task.keepTabOpen ? task.url : false);
+    nudgeScheduler(undefined, enabled && task.keepTabOpen ? task.id : undefined);
   });
 }
 
@@ -408,7 +411,10 @@ export function bindScheduledConversation(id: string, conversationId: string, se
   });
 }
 
-export function finishScheduledRun(runId: string, result: ScheduledResult, sender: chrome.runtime.MessageSender, documentId?: string) {
+export function finishScheduledRun(
+  { id: runId, result, documentId, pageUrl }: MessageMap["sw:scheduled_finish"]["request"],
+  sender: chrome.runtime.MessageSender,
+) {
   return serialized(async () => {
     if (!await scheduledTasksEnabled() || sender.frameId !== 0 || sender.tab?.id === undefined) return;
     const state = await loadState();
@@ -416,7 +422,10 @@ export function finishScheduledRun(runId: string, result: ScheduledResult, sende
     const run = state.runs.find(run => run.id === runId);
     if (!run || !ownsScheduledDocument(tab, sender, documentId)) return;
     const task = state.tasks.find(task => task.id === run.taskId);
-    if (task && sender.url) task.resolvedUrl = matchesTaskPage(task.url, sender.url) ? undefined : sender.url;
+    const url = pageUrl ?? sender.url;
+    if (task && result.status === "completed" && sameSite(task.url, url)) {
+      task.resolvedUrl = matchesTaskPage(task.url, url) ? undefined : url;
+    }
     await settle(state, run, result);
     nudgeScheduler();
   });
@@ -599,27 +608,17 @@ async function processNtfyDelivery(): Promise<boolean> {
   });
   if (!selected) return false;
   const delivery = selected;
-  // Existing outbox items may already have started sending with their original part count.
-  if (!delivery.prepared && delivery.parts.length === 1) {
-    const current = await listNtfyChannels().catch(() => undefined);
-    const relayLimit = current?.accountId === delivery.push.accountId ? current.messageMaxBytes : undefined;
-    // Older relays accept only 1000 characters. A byte budget also stays within that limit.
-    delivery.parts = splitNtfyMessage(delivery.parts[0], Math.min(relayLimit ?? 1000, NTFY_MESSAGE_MAX_BYTES));
-    await serialized(async () => {
-      const state = await loadState();
-      const saved = state.deliveries?.find(item => item.id === delivery.id);
-      if (saved) {
-        saved.parts = delivery.parts;
-        saved.prepared = true;
-        await saveState(state);
-      }
-    });
-  }
-  const ordinal = delivery.schedule?.ordinal ?? "";
-  const part = delivery.parts.length > 1 ? ` (${delivery.nextPart + 1}/${delivery.parts.length})` : "";
-  const label = ordinal + part;
   let failure: { reason: string; retry: boolean } | undefined;
   try {
+    // Persist the part count only after the relay confirms the first publish.
+    if (!delivery.prepared && delivery.parts.length === 1) {
+      const relay = await listNtfyChannels();
+      if (relay.accountId !== delivery.push.accountId) throw new Error("Could not read the ntfy delivery limit.");
+      delivery.parts = splitNtfyMessage(delivery.parts[0], Math.min(relay.messageMaxBytes ?? 1000, NTFY_MESSAGE_MAX_BYTES));
+    }
+    const ordinal = delivery.schedule?.ordinal ?? "";
+    const part = delivery.parts.length > 1 ? ` (${delivery.nextPart + 1}/${delivery.parts.length})` : "";
+    const label = ordinal + part;
     await publishNtfy({
       ...delivery.push,
       title: delivery.push.title.slice(0, 80 - label.length) + label,
@@ -639,6 +638,10 @@ async function processNtfyDelivery(): Promise<boolean> {
     const state = await loadState();
     const current = state.deliveries?.find(item => item.id === delivery.id);
     if (!current) return;
+    if (!failure && !current.prepared) {
+      current.parts = delivery.parts;
+      current.prepared = true;
+    }
     const now = Date.now();
     const backoff = failure ? Math.min(600_000, 15_000 * 2 ** Math.min(current.attempts, 6)) : 0;
     const finished = failure ? !failure.retry : current.nextPart + 1 === current.parts.length;
@@ -672,7 +675,7 @@ async function processNtfyDelivery(): Promise<boolean> {
   return true;
 }
 
-async function pump(scheduledAt?: number, prepare: boolean | string = false) {
+async function pump(scheduledAt?: number, prepareTaskId?: string) {
   const state = await loadState();
   const tabs = await loadRunTabs();
   for (const runId of Object.keys(tabs)) {
@@ -680,19 +683,19 @@ async function pump(scheduledAt?: number, prepare: boolean | string = false) {
   }
   if (!await scheduledTasksEnabled()) {
     for (const run of state.runs) await settle(state, run);
-    await reconcileKeptTaskTabs(new Set());
+    await reconcileKeptTaskTabs([], new Set());
     if (await chrome.alarms.get(ALARM)) await chrome.alarms.clear(ALARM);
     return;
   }
   const availability = await checkBrowserAvailability();
   const keptTasks = state.tasks.filter(task => task.enabled && task.keepTabOpen);
-  await reconcileKeptTaskTabs(new Set(keptTasks.map(task => task.url)));
-  if (availability && prepare) {
-    for (const url of new Set(keptTasks.filter(task => prepare === true || task.url === prepare).map(task => task.url))) {
-      const task = keptTasks.find(task => task.url === url)!;
+  const claimedTabs = new Set(Object.values(tabs).filter(binding => binding.claimed).map(binding => binding.tabId));
+  await reconcileKeptTaskTabs(keptTasks, claimedTabs);
+  if (availability && prepareTaskId) {
+    for (const task of keptTasks.filter(task => prepareTaskId === "all" || task.id === prepareTaskId)) {
       try {
         const location = await scheduledTabLocation(availability.windowId);
-        const tab = await prepareTaskTab(url, location, task.conversationId, undefined, task.resolvedUrl, await creatorTabId(task.id));
+        const tab = await prepareTaskTab(task, location, undefined, await creatorTabId(task.id));
         audit(state, task, { action: "prepared", method: tab.opened ? "tab_opened" : "tab_reused" });
       } catch (error) {
         audit(state, task, { action: "prepared", outcome: "failed", reason: failureReason(error) });
@@ -734,7 +737,7 @@ async function pump(scheduledAt?: number, prepare: boolean | string = false) {
     }
     const location = await scheduledTabLocation(availability.windowId);
     const sourceTab = await creatorTabId(task.id);
-    const chatTab = await findTaskChat(task.url, task.conversationId, task.resolvedUrl, location.groupId, sourceTab);
+    const chatTab = await findTaskChat(task, location.groupId, sourceTab);
     const bindings = Object.values(await loadRunTabs());
     const occupied = chatTab && bindings.some(binding => binding.tabId === chatTab.tabId);
     const sharesChat = state.runs.some(run => {
@@ -805,16 +808,10 @@ async function startRun(state: State, task: ScheduledTask, location: ScheduledTa
   audit(state, task, { action: "started", runId: run.id, method: run.method, durationMs: Math.max(0, now - dueAt) });
   await saveState(state);
   try {
-    let selected: { tabId?: number; opened: boolean };
-    if (chatTab) {
-      selected = { tabId: chatTab.tabId, opened: false };
-    } else if (task.keepTabOpen) {
-      selected = await prepareTaskTab(task.url, location, task.conversationId, stagingUrl(run.id), task.resolvedUrl, sourceTab);
-    } else {
-      const tab = await chrome.tabs.create({ windowId: location.windowId, active: false, url: stagingUrl(run.id) });
-      selected = { tabId: tab.id, opened: true };
-    }
-    if (selected.tabId !== undefined && occupiedTabs.has(selected.tabId)) {
+    let selected: { tabId?: number; opened: boolean } | undefined;
+    if (chatTab) selected = { tabId: chatTab.tabId, opened: false };
+    else if (task.keepTabOpen) selected = await prepareTaskTab(task, location, stagingUrl(run.id), sourceTab);
+    if (selected?.tabId === undefined || occupiedTabs.has(selected.tabId)) {
       const tab = await chrome.tabs.create({ windowId: location.windowId, active: false, url: stagingUrl(run.id) });
       selected = { tabId: tab.id, opened: true };
     }

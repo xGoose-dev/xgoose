@@ -64,7 +64,8 @@ export type MessageMap = {
   "sw:scheduled_agent_list": {
     request: { sourceConversationId?: string };
     response: (Pick<import("./scheduledTasks").ScheduledTask, "id" | "title" | "url" | "cron" | "timezone" | "enabled" | "ntfyChannels"> &
-      { canUpdate: boolean; prompt?: string })[];
+      { canUpdate: boolean; prompt?: string; notifyWhen?: import("./scheduledTasks").ScheduledTask["notifyWhen"];
+        trigger?: import("./scheduledTasks").ScheduledTask["trigger"] })[];
   };
   "sw:scheduled_flag": { request: { enabled: boolean }; response: void };
   "sw:scheduled_save": {
@@ -76,7 +77,10 @@ export type MessageMap = {
   "sw:scheduled_claim": { request: { id: string; documentId: string } | undefined; response: import("./scheduledTasks").ScheduledRun | null };
   "sw:scheduled_bind_chat": { request: { id: string; conversationId: string; documentId?: string }; response: void };
   "sw:scheduled_tab_ready": { request: void; response: void };
-  "sw:scheduled_finish": { request: { id: string; result: import("./scheduledTasks").ScheduledResult; documentId?: string }; response: void };
+  "sw:scheduled_finish": {
+    request: { id: string; result: import("./scheduledTasks").ScheduledResult; documentId?: string; pageUrl?: string };
+    response: void;
+  };
   "cs:scheduled_ping": { request: { url: string }; response: { conversationId: string | null; documentId: string } | null };
   "cs:scheduled_start": { request: { id: string; url: string }; response: boolean };
   "cs:scheduled_cancel": { request: { id: string }; response: void };

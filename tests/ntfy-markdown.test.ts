@@ -22,3 +22,9 @@ test("multipart delivery honors the UTF-8 byte budget for CJK and emoji", () => 
     assert.equal(parts.join(""), message);
   }
 });
+
+test("moves a Markdown link intact to the next part", () => {
+  const intro = "a".repeat(400);
+  const link = `[Article](https://example.test/${"x".repeat(620)})`;
+  assert.deepEqual(splitNtfyMessage(`${intro}\n\n${link}`, 1000), [intro, link]);
+});

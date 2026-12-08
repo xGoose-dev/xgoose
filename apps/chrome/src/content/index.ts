@@ -893,7 +893,7 @@ async function bootstrap(): Promise<void> {
       usageModel = settings.model;
       const bundle = await createAgent({
         settings, reminder, conversationId: currentConvoId ?? undefined,
-        scheduledRun: !!scheduled, scheduledRunId: scheduled?.id, scheduledDocumentId: scheduled ? scheduledDocumentId : undefined,
+        scheduledRunId: scheduled?.id, scheduledDocumentId: scheduled ? scheduledDocumentId : undefined,
         deferBrowserNotification: scheduled?.notifyWhen ? input => { scheduled.browserNotification ??= input; } : undefined,
         onScheduledNotification: scheduled?.notifyWhen ? decision => { scheduled.notificationDecision = decision; } : undefined,
         onNtfyQueued: scheduled ? channelId => { scheduled.queuedNtfyChannelIds.add(channelId); } : undefined,
@@ -1350,7 +1350,7 @@ async function bootstrap(): Promise<void> {
           await new Promise(resolve => setTimeout(resolve, 250));
         }
         signal.throwIfAborted();
-        if (conversationEpoch !== epoch || new URL(run.url).origin !== location.origin) {
+        if (conversationEpoch !== epoch || !matchesTaskPage(run.url, location.href)) {
           throw new Error("The task tab moved to a different page or chat.");
         }
         agentLoopActive = true;
@@ -1381,7 +1381,7 @@ async function bootstrap(): Promise<void> {
       });
       if (scheduled.queuedNtfyChannelIds.size) result.queuedNtfyChannelIds = [...scheduled.queuedNtfyChannelIds];
       if (scheduled.browserNotification) result.browserNotification = scheduled.browserNotification;
-      await send("sw:scheduled_finish", { id, result, documentId: scheduledDocumentId });
+      await send("sw:scheduled_finish", { id, result, documentId: scheduledDocumentId, pageUrl: location.href });
     } catch (error) {
       if (claimed) await send("sw:scheduled_finish", {
         id, documentId: scheduledDocumentId,
