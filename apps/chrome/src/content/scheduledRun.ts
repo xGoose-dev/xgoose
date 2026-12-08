@@ -1,4 +1,5 @@
 import { compileScheduledCondition } from "@/shared/scheduledCondition";
+import { NTFY_MARKDOWN_GUIDANCE } from "@/shared/ntfyMarkdown";
 import { callBridge } from "./pageRpc";
 import type { ScheduledResult, ScheduledRun } from "@/shared/scheduledTasks";
 
@@ -62,5 +63,8 @@ export async function executeScheduledTask(run: ScheduledRun, signal: AbortSigna
 }
 
 export function scheduledAgentPrompt(run: ScheduledRun): string {
-  return run.notifyWhen ? `${run.prompt}\n\nNotification condition: ${run.notifyWhen}` : run.prompt;
+  const sections = [run.prompt];
+  if (run.notifyViaNtfy) sections.push(`The answer may be delivered through ntfy. ${NTFY_MARKDOWN_GUIDANCE}`);
+  if (run.notifyWhen) sections.push(`Notification condition: ${run.notifyWhen}`);
+  return sections.join("\n\n");
 }

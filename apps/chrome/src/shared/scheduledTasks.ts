@@ -69,7 +69,8 @@ export type ScheduledResult = {
   browserNotification?: { title: string; message: string };
 };
 export type ScheduledNotificationDecision = "send" | "skip";
-export type ScheduledRun = Pick<ScheduledTask, "url" | "prompt" | "title" | "trigger" | "lastConditionMatched" | "conversationId" | "notifyWhen"> & { id: string; deadline: number };
+export type ScheduledRun = Pick<ScheduledTask, "url" | "prompt" | "title" | "trigger" | "lastConditionMatched" | "conversationId" | "notifyWhen"> &
+  { id: string; deadline: number; notifyViaNtfy?: boolean };
 
 export function matchesTaskPage(expected: string, actual: string | undefined): boolean {
   return !!actual && URL.canParse(actual) && new URL(expected).href === new URL(actual).href;

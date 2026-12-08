@@ -5,7 +5,10 @@ import type { MessageMap, NtfyAgentStatus } from "@/shared/messages";
 import { withHostedSession } from "./hostedSession";
 import { hostCapabilities, isSafari } from "@/shared/host";
 
-const ntfyChannelsSchema = z.object({ channels: z.array(z.object({ id: z.string(), name: z.string() })) });
+const ntfyChannelsSchema = z.object({
+  channels: z.array(z.object({ id: z.string(), name: z.string() })),
+  messageMaxBytes: z.number().int().min(1000).optional(),
+});
 const channelSchema = z.object({ id: z.string().uuid(), name: z.string(), topic: z.string().uuid() });
 const settingsSchema = z.discriminatedUnion("enabled", [
   z.object({ available: z.boolean(), enabled: z.literal(false) }),
@@ -39,7 +42,7 @@ export async function listNtfyChannels(): Promise<NtfyAgentStatus> {
     signal: AbortSignal.timeout(1400),
   }), { accountId }).then((response) => {
     const parsed = ntfyChannelsSchema.safeParse(response.ok ? response.data : null);
-    return parsed.success ? { accountId, channels: parsed.data.channels } : { channels: [] };
+    return parsed.success ? { accountId, ...parsed.data } : { channels: [] };
   });
   channelCache = { accountId, expiresAt: now + 15_000, result };
   return result;

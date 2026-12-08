@@ -54,7 +54,8 @@ try {
         }
         if (url.pathname === "/me/notifications/agent") {
           const channel = fixture.ntfyEnabled && fixture.channel;
-          return Response.json({ channels: (fixture.ntfyEnabled ? [channel, fixture.extraChannel] : []).filter(Boolean).map(({id, name}) => ({ id, name })) });
+          return Response.json({ messageMaxBytes: 4096,
+            channels: (fixture.ntfyEnabled ? [channel, fixture.extraChannel] : []).filter(Boolean).map(({id, name}) => ({ id, name })) });
         }
         if (url.pathname === "/me/notifications/send") {
           if (fixture.failuresRemaining > 0) {
@@ -77,11 +78,14 @@ try {
       const userText = typeof latestUser.content === "string" ? latestUser.content
         : latestUser.content.map(part => part.text ?? "").join("");
       const creating = userText === "Create a recurring fixture task.";
-      const editedCron = new Map([["把之前那个改成一月二号。", "0 0 2 1 *"], ["还是之前那个，改成每分钟。", "* * * * *"]]).get(userText);
+      const profileLookup = userText === "List the saved fixture schedules.";
+      const editFromAnotherPage = userText === "Update the existing alert from another page on the same site.";
+      const editedCron = new Map([["把之前那个改成一月二号。", "0 0 2 1 *"], ["还是之前那个，改成每分钟。", "* * * * *"],
+        ["Update the existing alert from another page on the same site.", "0 0 3 1 *"]]).get(userText);
       const previousCall = body.messages.findLast(message => message.role === "assistant" && message.tool_calls)?.tool_calls?.[0]?.function?.name;
       const listed = last.role === "tool" && previousCall === "list_scheduled_tasks";
       const listedContent = listed ? JSON.stringify(last.content) : "";
-      const listedTask = listedContent.includes("Agent fixture")
+      const listedTask = listedContent.includes(editFromAnotherPage ? "Direct JavaScript alert" : "Agent fixture")
         ? listedContent.match(/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/)?.[0]
         : undefined;
       const decision = userText.startsWith("Evaluate the fixture.")
@@ -92,7 +96,7 @@ try {
       } else if (decision === "skip" && previousCall === "send_ntfy_notification") {
         gatedTool = { name: "emit_notification", arguments: { title: "Suppressed fixture", message: "Should be skipped." } };
       }
-      const fullAgent = userText === "Exercise the full scheduled Agent.";
+      const fullAgent = userText.startsWith("Exercise the full scheduled Agent.");
       const peerTask = userText.includes("Confirm the scheduled peer fixture.");
       const lastOutput = last.role === "tool" ? (typeof last.content === "string" ? last.content : JSON.stringify(last.content)) : "";
       let fullTool;
@@ -115,7 +119,7 @@ try {
       if (peerTask) await new Promise(resolve => setTimeout(resolve, 800));
       const tool = fullTool ?? gatedTool ?? (decision && (last.role === "user" || previousCall === "emit_notification") ? { name: "set_scheduled_notification", arguments: { decision } }
         : task ? { name: "read_page", arguments: { format: "text", selector: "#evidence" } }
-        : (creating || editedCron) && last.role === "user" ? { name: "list_scheduled_tasks", arguments: {} }
+        : (creating || editedCron || profileLookup) && last.role === "user" ? { name: "list_scheduled_tasks", arguments: {} }
         : (creating && listed && !listedTask) || duplicate ? { name: "schedule_task", arguments: { title: "Agent fixture", url: taskUrl, prompt: "Read the scheduled fixture webpage.", cron: "0 0 1 1 *", timezone: "UTC", keepTabOpen: true, notifyOnCompletion: true, createAnother: duplicate } }
         : editedCron && listedTask ? { name: "update_scheduled_task", arguments: { id: listedTask, patch: { cron: editedCron } } }
           : null);
@@ -198,6 +202,17 @@ try {
   await manual.getByRole("button", { name: "Delete" }).click();
   await expect(manual).toHaveCount(0);
 
+  const creatorTab = await worker.evaluate(async url => (await chrome.tabs.query({ url }))[0].id, taskUrl);
+  const competingPage = await context.newPage();
+  await competingPage.goto(taskUrl);
+  await competingPage.locator("#xgoose-root").waitFor({ state: "attached" });
+  const taskGroup = await worker.evaluate(async ({ url, creatorTab }) => {
+    const other = (await chrome.tabs.query({ url })).find(tab => tab.id !== creatorTab);
+    const groupId = await chrome.tabs.group({ tabIds: other.id, createProperties: { windowId: other.windowId } });
+    await chrome.tabGroups.update(groupId, { title: "X Goose" });
+    return groupId;
+  }, { url: taskUrl, creatorTab });
+
   await prompt.fill("Create a recurring fixture task.");
   await page.locator(".btn-send").click();
   const scheduled = section.locator("article").filter({ hasText: "Agent fixture" });
@@ -206,6 +221,7 @@ try {
     throw error;
   });
   await expect(scheduled).toContainText("Prepare task tab on enable");
+  await expect.poll(() => worker.evaluate(async id => (await chrome.tabs.get(id)).groupId, creatorTab)).toBe(taskGroup);
   const savedTasks = () => worker.evaluate(async () =>
     (await chrome.storage.local.get("xgoose.scheduledTasks"))["xgoose.scheduledTasks"].tasks);
   const [originalTask] = await savedTasks();
@@ -264,6 +280,8 @@ try {
   assert.equal(scheduledInstructions, manualInstructions);
   assert.match(scheduledInstructions, /js_exec/);
   assert.match(scheduledInstructions, /skill_call/);
+  assert.equal(await worker.evaluate(async id => (await chrome.tabs.get(id)).groupId, creatorTab), taskGroup);
+  await competingPage.close();
   await expect.poll(() => worker.evaluate(async () => (await chrome.tabs.query({ url: "https://schedule.fixture.test/*" })).length)).toBe(1);
 
   const settingsOpened = context.waitForEvent("page");
@@ -513,7 +531,7 @@ try {
     scheduleFixture.failuresRemaining = 1;
   });
   const beforeFull = await worker.evaluate(() => scheduleFixture.ntfy.length);
-  const digests = ["Multiple documents", ...Array.from({ length: 44 }, (_, i) =>
+  const digests = ["Multiple documents", ...Array.from({ length: 124 }, (_, i) =>
     `Fixture row ${String(i).padStart(2, "0")} https://other.fixture.test/sources/${i}`)].join("\n");
   const multi = await options.evaluate(async ({ message, url }) => chrome.runtime.sendMessage({
     kind: "sw:scheduled_save", payload: {
@@ -538,11 +556,17 @@ try {
     const key = "xgoose.scheduledRunTab";
     const state = (await chrome.storage.local.get("xgoose.scheduledTasks"))["xgoose.scheduledTasks"];
     const bindings = (await chrome.storage.session.get(key))[key] ?? {};
+    const tabs = await Promise.all(state.runs.map(run => {
+      const id = bindings[run.id]?.tabId;
+      return id === undefined ? undefined : chrome.tabs.get(id).catch(() => undefined);
+    }));
+    const grouped = tabs.filter(tab => tab?.groupId !== undefined && tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE);
     return {
       deadlines: state.runs.map(run => run.deadline - run.startedAt),
-      distinctTabs: new Set(state.runs.map(run => bindings[run.id]?.tabId).filter(Boolean)).size,
+      distinctTabs: new Set(grouped.map(tab => tab.id)).size,
+      groupCount: new Set(grouped.map(tab => tab.groupId)).size,
     };
-  })).toEqual({ deadlines: [600000, 600000], distinctTabs: 2 });
+  })).toEqual({ deadlines: [600000, 600000], distinctTabs: 2, groupCount: 1 });
   await expect.poll(async () => (await savedTasks()).map(task => [
     task.title, task.lastRun?.result.status, task.lastRun?.result.text.split("\n", 1)[0],
   ]), { timeout: 30_000 }).toEqual([
@@ -566,25 +590,62 @@ try {
     Math.min(...events.filter(event => event.action === "finished").map(event => event.at)));
   await expect.poll(async () => (await savedTasks()).map(task => task.lastRun.ntfyAlert), { timeout: 75_000 }).toEqual(["sent", "sent"]);
   const delivered = (await worker.evaluate(() => scheduleFixture.ntfy)).slice(beforeFull);
+  const ntfyAgentRequest = await worker.evaluate(() => scheduleFixture.requests.find(request =>
+    request.messages.at(-1)?.role === "user" && JSON.stringify(request.messages.at(-1).content).includes("Exercise the full scheduled Agent.")));
+  assert.match(JSON.stringify(ntfyAgentRequest.messages.at(-1).content), /4096 UTF-8 bytes/);
+  assert.match(JSON.stringify(ntfyAgentRequest.tools.find(tool => tool.function.name === "send_ntfy_notification")), /4096 UTF-8 bytes/);
   assert.equal(delivered.filter(push => push.title === "Explicit fixture alert").length, 1);
   assert.match(delivered.find(push => push.title === "Explicit fixture alert").message, /^## Fixture links\n- \[First article\]/);
   assert.equal(delivered.filter(push => push.message === "Second brief message").length, 2);
   const firstChannelParts = delivered.filter(push => push.title.startsWith("Parallel JavaScript digest (") && push.channelName === "Scheduled fixture");
   const secondChannelParts = delivered.filter(push => push.title.startsWith("Parallel JavaScript digest (") && push.channelName === "Second fixture channel");
   assert.ok(firstChannelParts.length > 1);
+  assert.ok(firstChannelParts.some(push => Buffer.byteLength(push.message) > 1000));
+  assert.ok(firstChannelParts.every(push => Buffer.byteLength(push.message) <= 4096));
   for (const name of ["Scheduled fixture", "Second fixture channel"]) {
     const pushes = delivered.filter(push => push.channelName === name && push.title.startsWith("Parallel JavaScript digest"));
     assert.match(pushes.at(-1).title, /2 of 2/);
     assert.equal(pushes.at(-1).message, "Second brief message");
   }
   assert.deepEqual(firstChannelParts.map(push => push.message), secondChannelParts.map(push => push.message));
-  for (let i = 0; i < 44; i++) assert.ok(firstChannelParts.some(push => push.message.includes(`/sources/${i}>`)));
+  for (let i = 0; i < 124; i++) assert.ok(firstChannelParts.some(push => push.message.includes(`/sources/${i}>`)));
   assert.equal(await worker.evaluate(() => scheduleFixture.failedPushes), 1);
   const retry = await worker.evaluate(async () => {
     const { audit } = (await chrome.storage.local.get("xgoose.scheduledTasks"))["xgoose.scheduledTasks"];
     return audit.some(event => event.method === "ntfy" && event.outcome === "retrying");
   });
   assert.ok(retry);
+
+  const initialTasks = await savedTasks();
+  await section.locator("article").filter({ hasText: "Parallel JavaScript digest" }).getByRole("button", { name: "Disable" }).click();
+  await expect.poll(async () => (await savedTasks())[1].enabled).toBe(false);
+
+  async function sendFromFreshPage(url, text, expectedAnswer) {
+    const fresh = await context.newPage();
+    await fresh.goto(url);
+    await fresh.locator("#xgoose-root").waitFor({ state: "attached" });
+    if (await fresh.locator(".toggle").isVisible()) await fresh.locator(".toggle").click();
+    await fresh.locator(".in-text").fill(text);
+    await fresh.locator(".btn-send").click();
+    await expect(fresh.locator(".msg-ai").last()).toContainText(expectedAnswer);
+    await fresh.close();
+  }
+  await sendFromFreshPage("https://other.fixture.test/", "List the saved fixture schedules.", "Interactive fixture answered.");
+  const profileList = await worker.evaluate(() => {
+    const request = scheduleFixture.requests.findLast(request => request.messages.at(-1)?.role === "tool" &&
+      request.messages.some(message => message.role === "user" && JSON.stringify(message.content).includes("List the saved fixture schedules.")));
+    return JSON.parse(request.messages.at(-1).content.split("\n", 1)[0]);
+  });
+  assert.deepEqual(profileList.map(task => [task.id, task.enabled, task.canUpdate]), [
+    [initialTasks[0].id, true, false], [initialTasks[1].id, false, false],
+  ]);
+  assert.ok(profileList.every(task => !Object.hasOwn(task, "prompt")));
+
+  const updatePrompt = "Update the existing alert from another page on the same site.";
+  await sendFromFreshPage(new URL("/another-section", taskUrl).href, updatePrompt, `Handled follow-up: ${updatePrompt}`);
+  assert.deepEqual((await savedTasks()).map(task => [task.id, task.cron]), [
+    [initialTasks[0].id, "0 0 3 1 *"], [initialTasks[1].id, initialTasks[1].cron],
+  ]);
 
   await flag.uncheck();
   await expect(controls).toBeHidden();

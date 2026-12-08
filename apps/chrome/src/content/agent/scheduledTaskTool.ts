@@ -5,7 +5,7 @@ import { z } from "zod";
 
 export const scheduledTaskInstructions = `# Scheduled tasks
 Before creating or changing a scheduled task, call list_scheduled_tasks. Compare the requested website, purpose, schedule, and notification conditions with the existing tasks.
-If an equivalent task exists, report that task and its status without creating another. If the user wants to change an existing task, call update_scheduled_task with its ID and only the requested changes. Ask which task they mean if the match is ambiguous or missing.
+If an equivalent task exists, report that task and its status without creating another. If the user wants to change an existing task, call update_scheduled_task with its ID and only the requested changes. If the task cannot be identified, report what you found and ask which task they mean before creating anything.
 Use schedule_task only for a distinct new task. Set createAnother only if the user explicitly requests a separate task. Confirm the result using the tool receipt.`;
 
 function taskReceipt(task: ScheduledTask) {
@@ -44,14 +44,14 @@ export function createScheduledTaskTools(sourceConversationId?: string) {
   });
   const list = defineTool({
     name: "list_scheduled_tasks",
-    description: "Check existing scheduled tasks for this chat or page, including paused ones. Call before creating or updating a schedule to avoid duplicate tasks.",
+    description: "List all saved scheduled tasks in this browser profile, including paused tasks and tasks from other pages or chats. Each entry indicates whether it can be updated here. Call before creating or updating a schedule.",
     inputSchema: z.object({}),
     label: () => "Find scheduled tasks",
     execute: () => send("sw:scheduled_agent_list", { sourceConversationId }),
   });
   const update = defineTool({
     name: "update_scheduled_task",
-    description: "Update an existing scheduled task using its listed ID. Pass only the fields the user asked to change. All omitted fields are preserved. Use null to clear ntfyChannels, trigger, or notifyWhen.",
+    description: "Update an existing task whose listed entry has canUpdate set to true. Pass its ID and only the fields the user asked to change. All omitted fields are preserved. Use null to clear ntfyChannels, trigger, or notifyWhen.",
     inputSchema: z.object({
       id: z.string().uuid().describe("The existing task ID returned by list_scheduled_tasks."),
       patch: scheduledTaskFields.partial().strict().describe("Only the changes the user requested. Use five-field cron and an IANA time zone when changing the schedule."),

@@ -19,6 +19,7 @@
     "userScripts",
     "activeTab",
     "tabs",
+    "tabGroups",
     "alarms"
   ],
   "optional_permissions": [

@@ -35,7 +35,7 @@ if(isSafari && documentNonce){
 export const ntfyPriorities = ["low", "normal", "high", "urgent"] as const;
 
 export type NtfyAgentChannel = { id: string; name: string };
-export type NtfyAgentStatus = { accountId?: string; channels: NtfyAgentChannel[] };
+export type NtfyAgentStatus = { accountId?: string; channels: NtfyAgentChannel[]; messageMaxBytes?: number };
 export type NtfyChannel = NtfyAgentChannel & { topic: string };
 export type NtfySettings =
   | { available: boolean; enabled: false }
@@ -63,7 +63,8 @@ export type MessageMap = {
   "sw:scheduled_list": { request: void; response: import("./scheduledTasks").ScheduledTaskList };
   "sw:scheduled_agent_list": {
     request: { sourceConversationId?: string };
-    response: Pick<import("./scheduledTasks").ScheduledTask, "id" | "title" | "url" | "cron" | "timezone" | "prompt" | "enabled" | "ntfyChannels">[];
+    response: (Pick<import("./scheduledTasks").ScheduledTask, "id" | "title" | "url" | "cron" | "timezone" | "enabled" | "ntfyChannels"> &
+      { canUpdate: boolean; prompt?: string })[];
   };
   "sw:scheduled_flag": { request: { enabled: boolean }; response: void };
   "sw:scheduled_save": {

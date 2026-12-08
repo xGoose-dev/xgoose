@@ -1,17 +1,23 @@
-export const NTFY_MESSAGE_LIMIT = 1000;
+export const NTFY_MESSAGE_MAX_BYTES = 4 * 1024;
+const encoder = new TextEncoder();
+
+function bytes(value: string): number {
+  return encoder.encode(value).byteLength;
+}
 
 export const NTFY_MARKDOWN_GUIDANCE =
-  "Write concise Markdown. Use headings for sections, bullets for multiple items, and explicit Markdown links with short labels. Use lists for comparisons. Long results are delivered in numbered parts when needed.";
+  `Keep the notification below ${NTFY_MESSAGE_MAX_BYTES} UTF-8 bytes (4 KiB) when possible, including Markdown and URLs. Chinese characters and emoji can take multiple bytes. Prioritize key findings and source links. Use headings, bullets, and explicit Markdown links with short labels.`;
 
 const plainLinkItem = /^(?!\s|[#>*+`~|_\-]|\d+[.)]\s)([^\[\]<>`]+?)\s+(https?:\/\/[^\s<>]+)$/u;
 
-export function formatNtfyMessage(text: string): string {
+export function formatNtfyMessage(text: string, maxBytes = NTFY_MESSAGE_MAX_BYTES): string {
   const message = text.trim();
   // Preserve code blocks verbatim. A line of source can look like a digest item.
   if (/^\s*(?:```|~~~)/mu.test(message)) return message;
 
   const lines = message.split(/\r?\n/u);
-  let remaining = message.length > NTFY_MESSAGE_LIMIT ? Infinity : NTFY_MESSAGE_LIMIT - message.length;
+  const messageBytes = bytes(message);
+  let remaining = messageBytes > maxBytes ? Infinity : maxBytes - messageBytes;
   for (let start = 0; start < lines.length;) {
     const items: Array<{ label: string; url: string }> = [];
     for (let index = start; index < lines.length; index++) {
@@ -51,28 +57,31 @@ export function formatNtfyMessage(text: string): string {
 }
 
 /** Split at Markdown boundaries and reopen code fences around continued code. */
-export function splitNtfyMessage(text: string): string[] {
-  const message = formatNtfyMessage(text);
+export function splitNtfyMessage(text: string, maxBytes = NTFY_MESSAGE_MAX_BYTES): string[] {
+  const message = formatNtfyMessage(text, maxBytes);
   if (!message) return [];
-  if (message.length <= NTFY_MESSAGE_LIMIT) return [message];
+  if (bytes(message) <= maxBytes) return [message];
 
   const markers = [...message.matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)/gmu)]
-    .filter(marker => marker[0].length + marker[1].length + 4 < NTFY_MESSAGE_LIMIT);
+    .filter(marker => bytes(marker[0]) + marker[1].length + 4 < maxBytes);
   const closingSize = markers.reduce((size, marker) => Math.max(size, marker[1].length + 1), 0);
   const parts: string[] = [];
+  const encoded = new Uint8Array(maxBytes);
   let fence: { opening: string; delimiter: string } | undefined;
   let cursor = 0;
   for (let offset = 0; offset < message.length;) {
     const opening = fence ? `${fence.opening}\n` : "";
-    const capacity = Math.max(2, NTFY_MESSAGE_LIMIT - closingSize - opening.length);
-    const window = message.slice(offset, offset + capacity);
+    const capacity = Math.max(4, maxBytes - closingSize - bytes(opening));
+    let window = message.slice(offset, offset + capacity);
+    if (offset + window.length < message.length && /[\uD800-\uDBFF]$/u.test(window)) window = window.slice(0, -1);
+    const { read } = encoder.encodeInto(window, encoded.subarray(0, capacity));
+    window = window.slice(0, read);
     const hasMore = offset + window.length < message.length;
     const paragraph = window.lastIndexOf("\n\n");
     const line = window.lastIndexOf("\n");
     const space = window.lastIndexOf(" ");
-    const boundary = [paragraph, line, fence ? -1 : space].find(position => position >= capacity / 2);
-    const highSurrogate = /[\uD800-\uDBFF]$/u.test(window);
-    let end = hasMore ? offset + (boundary === undefined ? window.length - Number(highSurrogate) : boundary + 1) : message.length;
+    const boundary = [paragraph, line, fence ? -1 : space].find(position => position >= window.length / 2);
+    let end = hasMore ? offset + (boundary === undefined ? window.length : boundary + 1) : message.length;
     while (cursor < markers.length && markers[cursor].index < end) {
       const marker = markers[cursor];
       if (marker.index + marker[0].length > end) {
@@ -80,7 +89,7 @@ export function splitNtfyMessage(text: string): string[] {
         break;
       }
       cursor++;
-      if (!fence && marker[0].length + closingSize + 3 < NTFY_MESSAGE_LIMIT) {
+      if (!fence && bytes(marker[0]) + closingSize + 5 < maxBytes) {
         fence = { opening: marker[0], delimiter: marker[1] };
       } else if (fence && marker[1][0] === fence.delimiter[0] &&
           marker[1].length >= fence.delimiter.length && !marker[2].trim()) {
