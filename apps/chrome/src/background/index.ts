@@ -2,7 +2,7 @@ import { listNtfyChannels, ntfySettings, saveNtfyChannel, sendNtfy } from "./ntf
 import {searchWeb,abortSearch} from "./search";
 import { queueNtfyNotification,
   bindScheduledConversation, claimScheduledRun, noteScheduledTabReady, deleteScheduledTask, finishScheduledRun, installScheduledTaskEvents,
-  listAgentScheduledTasks, listScheduledTasks, saveScheduledTask, setScheduledTaskEnabled, setScheduledTasksFlag,
+  listAgentScheduledTasks, listScheduledTasks, runScheduledTaskNow, saveScheduledTask, setScheduledTaskEnabled, setScheduledTasksFlag,
 } from "./scheduledTasks";
 import {notificationStatus,emitNotification,installNotificationEvents} from "./notifications";
 import {readImages,prepareImageParts} from './images';
@@ -97,6 +97,7 @@ registerRouter({
   "sw:scheduled_flag": ({ enabled }, sender) => setScheduledTasksFlag(enabled, sender),
   "sw:scheduled_save": saveScheduledTask,
   "sw:scheduled_delete": deleteScheduledTask,
+  "sw:scheduled_run_now": runScheduledTaskNow,
   "sw:scheduled_enabled": ({ id, enabled }, sender) => setScheduledTaskEnabled(id, enabled, sender),
   "sw:scheduled_claim": (payload, sender) => claimScheduledRun(sender, payload),
   "sw:scheduled_bind_chat": ({ id, conversationId, documentId }, sender) => bindScheduledConversation(id, conversationId, sender, documentId),

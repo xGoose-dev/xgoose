@@ -214,7 +214,7 @@ try {
   const taskGroup = await worker.evaluate(async ({ url, creatorTab }) => {
     const other = (await chrome.tabs.query({ url })).find(tab => tab.id !== creatorTab);
     const groupId = await chrome.tabs.group({ tabIds: other.id, createProperties: { windowId: other.windowId } });
-    await chrome.tabGroups.update(groupId, { title: "X Goose" });
+    await chrome.tabGroups.update(groupId, { title: "xgoose" });
     return groupId;
   }, { url: taskUrl, creatorTab });
 
@@ -227,6 +227,7 @@ try {
   });
   await expect(scheduled).toContainText("Prepare task tab on enable");
   await expect.poll(() => worker.evaluate(async id => (await chrome.tabs.get(id)).groupId, creatorTab)).toBe(taskGroup);
+  assert.equal(await worker.evaluate(async id => (await chrome.tabGroups.get(id)).title, taskGroup), "xgoose");
   const savedTasks = () => worker.evaluate(async () =>
     (await chrome.storage.local.get("xgoose.scheduledTasks"))["xgoose.scheduledTasks"].tasks);
   const [originalTask] = await savedTasks();
@@ -297,6 +298,7 @@ try {
   // The next execution must use the same tab and chat, even when alerts are disabled.
   await scheduled.getByRole("button", { name: "Edit" }).click();
   await options.getByLabel("Send browser completion notifications").uncheck();
+  await options.getByLabel("Cron expression").fill("0 0 1 1 *");
   await options.getByRole("button", { name: "Save task" }).click();
   await expect(scheduled).toContainText("Browser completion notifications off for this task");
   const forceDue = () => worker.evaluate(async () => {
@@ -307,12 +309,13 @@ try {
     return (await chrome.windows.create({ focused: false, url: "about:blank" })).id;
   });
   await worker.evaluate(() => chrome.storage.local.set({ "xgoose.notifications.enabled": true }));
-  const nextWindow = await forceDue();
+  const beforeRunNow = (await savedTasks())[0];
+  await scheduled.getByRole("button", { name: "Run now", exact: true }).click();
   await expect.poll(() => worker.evaluate(async () => {
     const state = (await chrome.storage.local.get("xgoose.scheduledTasks"))["xgoose.scheduledTasks"];
     return state.tasks[0].lastRun?.alert;
   }), { timeout: 20_000 }).toBe("disabled");
-  await worker.evaluate(id => chrome.windows.remove(id), nextWindow);
+  assert.equal((await savedTasks())[0].nextRunAt, beforeRunNow.nextRunAt);
   await expect(page.locator(".msg-ai").filter({ hasText: "Scheduled result from FIXTURE_SITE_RESULT." })).toHaveCount(2);
   const chats = await getChats();
   assert.deepEqual(chats.map(chat => chat.id), [originalChat]);
@@ -321,10 +324,13 @@ try {
   const auditLog = section.locator(".scheduled-task-audit");
   await auditLog.locator("summary").click();
   await expect(auditLog).toContainText("Task tab prepared");
+  await expect(auditLog).toContainText("Manual run queued.");
   await expect(auditLog).toContainText("Current chat");
   await expect(auditLog).toContainText("Browser alert · Disabled");
   await expect.poll(() => worker.evaluate(() => scheduleFixture.telemetry.some(event =>
     event.name === "scheduled_task_alert" && event.params.outcome === "disabled")), { timeout: 12_000 }).toBe(true);
+  assert.ok(await worker.evaluate(() => scheduleFixture.telemetry.some(event =>
+    event.name === "scheduled_task_started" && event.params.reason === "manual")));
   const telemetry = await worker.evaluate(() => scheduleFixture.telemetry.filter(event => event.name.startsWith("scheduled_task_")));
   assert.ok(telemetry.some(event => event.name === "scheduled_task_finished" && event.params.method === "chat" && event.params.flow_id));
   assert.doesNotMatch(JSON.stringify(telemetry), /fixture.test|FIXTURE_SITE_RESULT|Read the scheduled/);
@@ -715,9 +721,33 @@ try {
   await deletedByAgent.close();
   assert.deepEqual((await savedTasks()).map(task => task.id), [initialTasks[0].id]);
 
+  await jsTask.getByRole("button", { name: "Disable", exact: true }).click();
+  await expect(jsTask).toContainText("Paused");
+  await options.evaluate(id => chrome.runtime.sendMessage({ kind: "sw:scheduled_save", payload: { id, patch: {
+    trigger: { code: "return false;", action: "notify" }, notifyWhen: null,
+  } } }), initialTasks[0].id);
+  await expect(jsTask).toContainText("JavaScript condition");
+  const [pausedTask] = await savedTasks();
+  assert.equal(pausedTask.resolvedUrl, new URL("?scheduled-spa=1", taskUrl).href);
   const listPage = await sendFromFreshPage(anotherSection, "List the saved fixture schedules.", "Interactive fixture answered.");
   await listPage.locator(".steps-hdr").last().click();
   await listPage.locator('[data-tool-name="list_scheduled_tasks"] .tool-hdr').last().click();
+  await listPage.getByRole("button", { name: "Run now Direct JavaScript alert" }).click();
+  await expect(listPage.getByRole("status").filter({ hasText: "Manual run queued." })).toBeVisible();
+  await expect.poll(async () => {
+    const [task] = await savedTasks();
+    return task.lastRun?.id !== pausedTask.lastRun?.id && task.lastRun?.result.condition;
+  }, { timeout: 40_000 }).toBe("waiting").catch(async error => {
+    console.error("Paused manual run", await worker.evaluate(async taskId => {
+      const { runs, audit } = (await chrome.storage.local.get("xgoose.scheduledTasks"))["xgoose.scheduledTasks"];
+      return { runs, audit: audit.filter(event => event.taskId === taskId).slice(-12) };
+    }, pausedTask.id));
+    throw error;
+  });
+  const [afterPausedRun] = await savedTasks();
+  assert.equal(afterPausedRun.enabled, false);
+  assert.equal(afterPausedRun.nextRunAt, pausedTask.nextRunAt);
+  assert.equal(afterPausedRun.resolvedUrl, pausedTask.resolvedUrl);
   const deleteButton = listPage.getByRole("button", { name: "Delete Direct JavaScript alert" });
   listPage.once("dialog", dialog => dialog.dismiss());
   await deleteButton.click();
@@ -730,7 +760,7 @@ try {
   await expect(auditLog.getByText("Task removed", { exact: false })).toHaveCount(4);
   assert.ok(!listPage.isClosed());
 
-  console.log("Scheduled tasks passed: list-before-save instructions, duplicate prevention, Agent updates and deletion, delete button, alarms, chat and tab recovery, audit and telemetry, in-extension ntfy setup, JS and Agent conditional delivery, and disable.");
+  console.log("Scheduled tasks passed: list-before-save instructions, duplicate prevention, Agent updates and deletion, delete and run-now buttons, alarms, chat and tab recovery, audit and telemetry, in-extension ntfy setup, JS and Agent conditional delivery, and disable.");
 } finally {
   await context.close();
   await rm(profile, { recursive: true, force: true });

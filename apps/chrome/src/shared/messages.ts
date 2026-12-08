@@ -77,6 +77,7 @@ export type MessageMap = {
     response: { id: string; deleted: false } | { id: string; deleted: true; title: string };
   };
   "sw:scheduled_enabled": { request: { id: string; enabled: boolean }; response: void };
+  "sw:scheduled_run_now": { request: { id: string; sourceConversationId?: string }; response: void };
   "sw:scheduled_claim": { request: { id: string; documentId: string } | undefined; response: import("./scheduledTasks").ScheduledRun | null };
   "sw:scheduled_bind_chat": { request: { id: string; conversationId: string; documentId?: string }; response: void };
   "sw:scheduled_tab_ready": { request: void; response: void };

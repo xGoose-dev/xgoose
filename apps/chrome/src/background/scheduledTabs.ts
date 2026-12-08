@@ -3,7 +3,7 @@ import { sendToTab, type MessageMap } from "@/shared/messages";
 import { matchesTaskPage, type ScheduledTask } from "@/shared/scheduledTasks";
 
 const KEPT_TABS_KEY = "xgoose.scheduledKeptTabs";
-const TASK_GROUP_NAME = "X Goose";
+const TASK_GROUP_NAME = "xgoose";
 
 type TaskPage = Pick<ScheduledTask, "id" | "url" | "resolvedUrl" | "conversationId">;
 type KeptTab = { tabId: number; pageUrl?: string; stagingUrl?: string; restoreAutoDiscardable?: boolean };

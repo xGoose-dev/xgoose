@@ -25,7 +25,7 @@ import { failureReason } from "@/shared/analytics";
 import { appendScheduledAudit } from "./scheduledAudit";
 import {
   findTaskChat, groupScheduledTab, isKeptTaskTab, prepareTaskTab, reconcileKeptTaskTabs,
-  scheduledTabLocation, scheduledTabMessage, type ScheduledTabLocation,
+  scheduledTabLocation, scheduledTabMessage,
 } from "./scheduledTabs";
 
 const ALARM = "xgoose:scheduled-tasks";
@@ -35,7 +35,7 @@ const AVAILABLE_SINCE_KEY = "xgoose.scheduledBrowserAvailableSince";
 const RUN_LIMIT_MS = 10 * 60_000;
 const NAVIGATION_RETRY_MS = 15_000;
 
-type ActiveRun = { id: string; taskId: string; startedAt?: number; deferredNtfy?: NtfyDelivery[]; deadline: number; method?: "chat" | "temporary_tab" };
+type ActiveRun = { id: string; taskId: string; startedAt?: number; deferredNtfy?: NtfyDelivery[]; deadline: number; method?: "chat" | "temporary_tab"; trigger?: "cron" | "manual" };
 type RunTab = {
   runId: string; tabId: number; claimed?: boolean; navigationAt?: number; mode?: "chat";
   chatUrl?: string; documentId?: string; browserDocumentId?: string; restoreAutoDiscardable?: boolean;
@@ -365,6 +365,29 @@ export function deleteScheduledTask(
   });
 }
 
+export function runScheduledTaskNow(
+  { id, sourceConversationId }: MessageMap["sw:scheduled_run_now"]["request"],
+  sender: chrome.runtime.MessageSender,
+) {
+  const fromSettings = isSettingsPage(sender);
+  if (!fromSettings) requireSitePage(sender);
+  return serialized(async () => {
+    if (!await scheduledTasksEnabled()) throw new Error("Enable scheduled tasks in xgoose settings.");
+    const state = await loadState();
+    const task = state.tasks.find(task => task.id === id);
+    if (!task) throw new Error("This scheduled task was deleted.");
+    if (!fromSettings && !agentCanManage(task, sender.url, sourceConversationId)) {
+      throw new Error("This scheduled task is unavailable in the current chat.");
+    }
+    if (state.runs.some(run => run.taskId === id)) throw new Error("This scheduled task is already running.");
+    const availability = await checkBrowserAvailability();
+    if (!availability) throw new Error("Open a regular browser window to run this task.");
+    if (await startRun(state, task, availability.windowId, Date.now(), "manual") === undefined) {
+      throw new Error("Another scheduled task is using this chat.");
+    }
+  });
+}
+
 export function claimScheduledRun(sender: chrome.runtime.MessageSender, chat?: { id: string; documentId: string }): Promise<ScheduledRun | null> {
   return serialized(async () => {
     if (sender.frameId !== 0 || sender.tab?.id === undefined || sender.tab.incognito || !await scheduledTasksEnabled()) return null;
@@ -372,17 +395,19 @@ export function claimScheduledRun(sender: chrome.runtime.MessageSender, chat?: {
     const run = state.runs.find(run => run.id === chat?.id);
     if (!run || run.deadline <= Date.now()) return null;
     const tab = await getRunTab(run.id);
-    const task = state.tasks.find(task => task.id === run.taskId && task.enabled);
+    const task = state.tasks.find(task => task.id === run.taskId && (task.enabled || run.trigger === "manual"));
     if (!tab || tab.tabId !== sender.tab.id || tab.claimed || !task) return null;
-    if (tab.mode === "chat" && (chat?.id !== run.id || !tab.chatUrl || !matchesTaskPage(tab.chatUrl, sender.url))) return null;
+    // The sender URL can still be the original document URL after a history update.
+    const pageUrl = (await chrome.tabs.get(tab.tabId)).url;
+    if (tab.mode === "chat" && (chat?.id !== run.id || !tab.chatUrl || !matchesTaskPage(tab.chatUrl, pageUrl))) return null;
     if (tab.mode !== "chat" && chat !== undefined) return null;
-    if (!sameSite(task.url, sender.url)) {
+    if (!sameSite(task.url, sender.url) || !sameSite(task.url, pageUrl)) {
       await settle(state, run, { status: "failed", text: "The page redirected to a different website." });
       nudgeScheduler();
       return null;
     }
     await saveRunTab({ ...tab, claimed: true, documentId: chat?.documentId, browserDocumentId: sender.documentId });
-    task.resolvedUrl = matchesTaskPage(task.url, sender.url) ? undefined : sender.url;
+    task.resolvedUrl = matchesTaskPage(task.url, pageUrl) ? undefined : pageUrl;
     audit(state, task, { action: "claimed", runId: run.id, method: run.method, durationMs: Math.max(0, Date.now() - (run.startedAt ?? run.deadline - RUN_LIMIT_MS)) });
     await saveState(state);
     return {
@@ -747,28 +772,15 @@ async function pump(scheduledAt?: number, prepareTaskId?: string) {
       nextWake = Math.min(nextWake, Math.max(task.nextRunAt, !availability ? now + 60_000 : now));
       continue;
     }
-    const location = await scheduledTabLocation(availability.windowId);
-    const sourceTab = await creatorTabId(task.id);
-    const chatTab = await findTaskChat(task, location.groupId, sourceTab);
-    const bindings = Object.values(await loadRunTabs());
-    const occupied = chatTab && bindings.some(binding => binding.tabId === chatTab.tabId);
-    const sharesChat = state.runs.some(run => {
-      const active = state.tasks.find(candidate => candidate.id === run.taskId);
-      return active && (task.conversationId
-        ? task.conversationId === active.conversationId
-        : task.url === active.url);
-    });
-    if (occupied || sharesChat) continue;
-    const deadline = await startRun(state, task, location, now, chatTab,
-      new Set(bindings.map(binding => binding.tabId)), sourceTab);
-    nextWake = Math.min(nextWake, deadline);
+    const deadline = await startRun(state, task, availability.windowId, now);
+    if (deadline !== undefined) nextWake = Math.min(nextWake, deadline);
   }
   if (Number.isFinite(nextWake)) await wakeAt(nextWake);
   else await chrome.alarms.clear(ALARM);
 }
 
 async function advanceRun(state: State, run: ActiveRun, now: number): Promise<number | void> {
-  const task = state.tasks.find(task => task.id === run.taskId && task.enabled);
+  const task = state.tasks.find(task => task.id === run.taskId && (task.enabled || run.trigger === "manual"));
   let binding = await getRunTab(run.id);
   if (binding && !binding.mode && !binding.claimed) {
     binding = { ...binding, mode: "chat" };
@@ -810,19 +822,31 @@ async function advanceRun(state: State, run: ActiveRun, now: number): Promise<nu
   return binding.claimed ? run.deadline : Math.min(run.deadline, now + NAVIGATION_RETRY_MS);
 }
 
-async function startRun(state: State, task: ScheduledTask, location: ScheduledTabLocation, now: number,
-  chatTab: Awaited<ReturnType<typeof findTaskChat>>, occupiedTabs: ReadonlySet<number>, sourceTab?: number,
-): Promise<number> {
+async function startRun(state: State, task: ScheduledTask, windowId: number, now: number,
+  trigger: NonNullable<ActiveRun["trigger"]> = "cron",
+): Promise<number | undefined> {
+  const sharesChat = state.runs.some(run => {
+    const active = state.tasks.find(candidate => candidate.id === run.taskId);
+    return active && (task.conversationId ? task.conversationId === active.conversationId : task.url === active.url);
+  });
+  if (sharesChat) return;
+  const location = await scheduledTabLocation(windowId);
+  const sourceTab = await creatorTabId(task.id);
+  const chatTab = await findTaskChat(task, location.groupId, sourceTab);
+  const occupiedTabs = new Set(Object.values(await loadRunTabs()).map(binding => binding.tabId));
+  if (chatTab && occupiedTabs.has(chatTab.tabId)) return;
+
   const dueAt = task.nextRunAt;
-  task.nextRunAt = nextScheduledRun(task.cron, task.timezone, now);
-  const run: ActiveRun = { id: crypto.randomUUID(), taskId: task.id, startedAt: now, deadline: now + RUN_LIMIT_MS, method: "chat" };
+  if (trigger === "cron") task.nextRunAt = nextScheduledRun(task.cron, task.timezone, now);
+  const run: ActiveRun = { id: crypto.randomUUID(), taskId: task.id, startedAt: now, deadline: now + RUN_LIMIT_MS, method: "chat", trigger };
   state.runs.push(run);
-  audit(state, task, { action: "started", runId: run.id, method: run.method, durationMs: Math.max(0, now - dueAt) });
+  audit(state, task, { action: "started", runId: run.id, method: run.method,
+    ...(trigger === "manual" ? { reason: "manual" } : { durationMs: Math.max(0, now - dueAt) }) });
   await saveState(state);
   try {
     let selected: { tabId?: number; opened: boolean } | undefined;
     if (chatTab) selected = { tabId: chatTab.tabId, opened: false };
-    else if (task.keepTabOpen) selected = await prepareTaskTab(task, location, stagingUrl(run.id), sourceTab);
+    else if (task.enabled && task.keepTabOpen) selected = await prepareTaskTab(task, location, stagingUrl(run.id), sourceTab);
     if (selected?.tabId === undefined || occupiedTabs.has(selected.tabId)) {
       const tab = await chrome.tabs.create({ windowId: location.windowId, active: false, url: stagingUrl(run.id) });
       selected = { tabId: tab.id, opened: true };

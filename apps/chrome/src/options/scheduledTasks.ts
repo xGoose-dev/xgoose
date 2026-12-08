@@ -114,7 +114,7 @@ export function mountScheduledTasks() {
     }).format(timestamp);
     const timing = task.enabled
       ? `${translate(running ? "Running · next run" : "Next run")} · ${formatTime(task.nextRunAt)}`
-      : translate("Paused");
+      : translate(running ? "Running once" : "Paused");
     row.append(label("p", timing, "hint"));
     row.append(label("div", translate(task.missedRunPolicy === "skip" ? "Skip missed runs" : "Run once when the browser reopens"), "hint"));
     if (task.trigger) row.append(label("div", translate("JavaScript condition"), "hint"));
@@ -142,12 +142,22 @@ export function mountScheduledTasks() {
     }
 
     const actions = label("div", "", "scheduled-task-actions");
+    const run = button("Run now", () => {
+      run.disabled = true;
+      status.textContent = "";
+      void send("sw:scheduled_run_now", { id: task.id }).then(() => {
+        status.textContent = translate("Manual run queued.");
+        return refresh();
+      }).catch(error => { run.disabled = false; report(error); });
+    });
+    run.disabled = running;
     const toggle = button(task.enabled ? "Disable" : "Enable", () => {
       toggle.disabled = true;
       void send("sw:scheduled_enabled", { id: task.id, enabled: !task.enabled }).then(refresh)
         .catch(error => { toggle.disabled = false; report(error); });
     });
     actions.append(
+      run,
       toggle,
       button("Edit", () => edit(task)),
       button("Delete", () => {
@@ -178,7 +188,8 @@ export function mountScheduledTasks() {
     const time = new Intl.DateTimeFormat(getLocale(), { dateStyle: "short", timeStyle: "medium" }).format(event.at);
     const title = label("strong", event.title);
     title.dataset.noI18n = "";
-    const details = [event.method === "ntfy" ? "ntfy" : translate(auditLabels[event.action]), event.method && event.method !== "ntfy" && translate(methods[event.method]),
+    const action = event.action === "started" && event.reason === "manual" ? "Manual run queued." : auditLabels[event.action];
+    const details = [event.method === "ntfy" ? "ntfy" : translate(action), event.method && event.method !== "ntfy" && translate(methods[event.method]),
       event.outcome && translate(outcomes[event.outcome]), event.channelName, event.durationMs !== undefined && `${event.durationMs} ms`].filter(Boolean);
     item.append(title, label("div", `${time} · ${details.join(" · ")}`, "hint"));
     if (event.detail) item.append(label("div", translate(event.detail), "hint"));

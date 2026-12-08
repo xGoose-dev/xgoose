@@ -1,6 +1,14 @@
 import { translate } from "@/shared/locale";
 import { send, type MessageMap } from "@/shared/messages";
 
+function taskButton(label: string, title: string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = translate(label);
+  button.setAttribute("aria-label", `${button.textContent} ${title}`);
+  return button;
+}
+
 export function renderScheduledTaskActions(tasks: MessageMap["sw:scheduled_agent_list"]["response"], sourceConversationId?: string): HTMLElement {
   const list = document.createElement("ul");
   list.className = "tool-output-list";
@@ -19,17 +27,28 @@ export function renderScheduledTaskActions(tasks: MessageMap["sw:scheduled_agent
     details.append(url);
     row.append(details);
     if (task.canUpdate) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = translate("Delete");
-      button.setAttribute("aria-label", `${button.textContent} ${task.title}`);
+      const run = taskButton("Run now", task.title);
+      const button = taskButton("Delete", task.title);
       const status = document.createElement("span");
       status.setAttribute("role", "status");
+      run.addEventListener("click", async () => {
+        run.disabled = true;
+        status.textContent = "";
+        try {
+          await send("sw:scheduled_run_now", { id: task.id, sourceConversationId });
+          status.textContent = translate("Manual run queued.");
+        } catch (error) {
+          status.textContent = translate(error instanceof Error ? error.message : String(error));
+        } finally {
+          run.disabled = false;
+        }
+      });
       button.addEventListener("click", async () => {
         if (!window.confirm(`${translate("Delete this scheduled task?")}\n\n${task.title}`)) return;
         button.disabled = true;
         try {
           await send("sw:scheduled_delete", { id: task.id, sourceConversationId });
+          run.remove();
           button.remove();
           status.textContent = translate("Task deleted.");
         } catch (error) {
@@ -37,7 +56,7 @@ export function renderScheduledTaskActions(tasks: MessageMap["sw:scheduled_agent
           status.textContent = translate(error instanceof Error ? error.message : String(error));
         }
       });
-      row.append(button, status);
+      row.append(run, button, status);
     }
     list.append(row);
   }
