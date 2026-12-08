@@ -32,8 +32,8 @@ const AVAILABLE_SINCE_KEY = "xgoose.scheduledBrowserAvailableSince";
 const RUN_LIMIT_MS = 10 * 60_000;
 const NAVIGATION_RETRY_MS = 15_000;
 
-type ActiveRun = { id: string; taskId: string; startedAt?: number; deadline: number; method?: "chat" | "temporary_tab" };
-type RunTab = { runId: string; tabId: number; claimed?: boolean; navigationAt?: number; mode?: "chat"; chatUrl?: string; documentId?: string };
+type ActiveRun = { id: string; taskId: string; startedAt?: number; deferredNtfy?: NtfyDelivery[]; deadline: number; method?: "chat" | "temporary_tab" };
+type RunTab = { runId: string; tabId: number; claimed?: boolean; navigationAt?: number; mode?: "chat"; chatUrl?: string; documentId?: string; browserDocumentId?: string };
 type NtfyDelivery = {
   id: string;
   push: Omit<NtfyPush, "message">;
@@ -42,7 +42,7 @@ type NtfyDelivery = {
   nextPart: number;
   attempts: number;
   nextAttemptAt: number;
-  schedule?: { taskId: string; runId: string; title: string };
+  schedule?: { taskId: string; runId: string; title: string; ordinal?: string };
 };
 type State = { tasks: ScheduledTask[]; runs: ActiveRun[]; audit?: ScheduledAuditEvent[]; deliveries?: NtfyDelivery[] };
 
@@ -342,7 +342,7 @@ export function claimScheduledRun(sender: chrome.runtime.MessageSender, chat?: {
       nudgeScheduler();
       return null;
     }
-    await saveRunTab({ ...tab, claimed: true, documentId: chat?.documentId });
+    await saveRunTab({ ...tab, claimed: true, documentId: chat?.documentId, browserDocumentId: sender.documentId });
     task.resolvedUrl = matchesTaskPage(task.url, sender.url) ? undefined : sender.url;
     audit(state, task, { action: "claimed", runId: run.id, method: run.method, durationMs: Math.max(0, Date.now() - (run.startedAt ?? run.deadline - RUN_LIMIT_MS)) });
     await saveState(state);
@@ -361,14 +361,20 @@ export async function noteScheduledTabReady(sender: chrome.runtime.MessageSender
   if (Object.values(tabs).some(tab => tab.tabId === tabId) || await isKeptTaskTab(tabId)) nudgeScheduler();
 }
 
-export function bindScheduledConversation(id: string, conversationId: string, sender: chrome.runtime.MessageSender) {
+function ownsScheduledDocument(tab: RunTab | undefined, sender: chrome.runtime.MessageSender, documentId?: string): boolean {
+  if (!tab?.claimed || tab.tabId !== sender.tab?.id || sender.frameId !== 0 ||
+      !tab.chatUrl || !sameSite(tab.chatUrl, sender.url)) return false;
+  if (tab.browserDocumentId) return tab.browserDocumentId === sender.documentId;
+  return tab.documentId && documentId ? tab.documentId === documentId : matchesTaskPage(tab.chatUrl, sender.url);
+}
+
+export function bindScheduledConversation(id: string, conversationId: string, sender: chrome.runtime.MessageSender, documentId?: string) {
   return serialized(async () => {
     if (sender.frameId !== 0 || sender.tab?.id === undefined) return;
     const state = await loadState();
     const slot = await getRunTab(id);
     const run = state.runs.find(run => run.id === id);
-    if (!run || slot?.tabId !== sender.tab.id || slot.mode !== "chat" ||
-        !slot.claimed || !slot.chatUrl || !matchesTaskPage(slot.chatUrl, sender.url)) return;
+    if (!run || !ownsScheduledDocument(slot, sender, documentId)) return;
     const task = state.tasks.find(task => task.id === run.taskId);
     if (task && task.conversationId !== conversationId) {
       if (task.conversationId) audit(state, task, { action: "chat_rebound", runId: id, method: "chat" });
@@ -378,14 +384,15 @@ export function bindScheduledConversation(id: string, conversationId: string, se
   });
 }
 
-export function finishScheduledRun(runId: string, result: ScheduledResult, sender: chrome.runtime.MessageSender) {
+export function finishScheduledRun(runId: string, result: ScheduledResult, sender: chrome.runtime.MessageSender, documentId?: string) {
   return serialized(async () => {
     if (!await scheduledTasksEnabled() || sender.frameId !== 0 || sender.tab?.id === undefined) return;
     const state = await loadState();
     const tab = await getRunTab(runId);
     const run = state.runs.find(run => run.id === runId);
-    if (!run || tab?.tabId !== sender.tab.id || !tab.claimed) return;
-    if (tab.chatUrl && !matchesTaskPage(tab.chatUrl, sender.url)) return;
+    if (!run || !ownsScheduledDocument(tab, sender, documentId)) return;
+    const task = state.tasks.find(task => task.id === run.taskId);
+    if (task && sender.url) task.resolvedUrl = matchesTaskPage(task.url, sender.url) ? undefined : sender.url;
     await settle(state, run, result);
     nudgeScheduler();
   });
@@ -402,13 +409,16 @@ async function settle(state: State, run: ActiveRun, result?: ScheduledResult) {
     if (task.notifyWhen && result && triggered) {
       audit(state, task, { action: "notification_decision", runId: run.id, outcome: decision ?? "no_decision" });
     }
-    const alert = !actionable || task.notifyOnCompletion === false ? "disabled" : "pending";
+    const alert = actionable && (task.notifyOnCompletion !== false || result?.browserNotification) ? "pending" : "disabled";
     if (condition) {
       task.lastConditionMatched = condition !== "waiting";
       if (condition === "matched") task.lastConditionMatchAt = finishedAt;
       audit(state, task, { action: "condition", runId: run.id, outcome: condition });
     }
-    if (result && actionable) enqueueScheduledResult(state, task, run.id, result);
+    if (result && actionable) {
+      if (run.deferredNtfy?.length) (state.deliveries ??= []).push(...run.deferredNtfy);
+      enqueueScheduledResult(state, task, run.id, result);
+    }
     const hasDelivery = state.deliveries?.some(delivery => delivery.schedule?.runId === run.id);
     const receipts = state.audit?.filter(event => event.runId === run.id && event.action === "alert" && event.method === "ntfy") ?? [];
     const ntfyAlert = receipts.some(receipt => receipt.outcome === "unavailable") ? "unavailable"
@@ -473,11 +483,11 @@ async function skipOfflineOccurrences(state: State, availableSince: number) {
   await saveState(state);
 }
 
-function enqueueNtfy(state: State, { message, ...push }: NtfyPush, source: NtfySource, schedule?: NtfyDelivery["schedule"]): string {
+function enqueueNtfy(deliveries: NtfyDelivery[], { message, ...push }: NtfyPush, source: NtfySource, schedule?: NtfyDelivery["schedule"]): string {
   const parts = splitNtfyMessage(message);
   if (!parts.length) throw new Error("The ntfy message is empty.");
   const id = crypto.randomUUID();
-  (state.deliveries ??= []).push({ id, push, source, parts, nextPart: 0, attempts: 0, nextAttemptAt: Date.now(), schedule });
+  deliveries.push({ id, push, source, parts, nextPart: 0, attempts: 0, nextAttemptAt: Date.now(), schedule });
   return id;
 }
 
@@ -485,31 +495,34 @@ function enqueueScheduledResult(state: State, task: ScheduledTask, runId: string
   const source = notificationSource({ url: task.url });
   for (const channel of taskNtfyDestinations(task)) {
     if (result.queuedNtfyChannelIds?.includes(channel.channelId)) continue;
-    const title = (result.status === "failed" ? `Failed: ${task.title}` : task.title).slice(0, 80);
-    for (const message of result.notificationMessages ?? [result.text]) {
-      if (!message.trim()) continue;
-      enqueueNtfy(state, { ...channel, title, message }, source, { taskId: task.id, runId, title: task.title });
+    const title = result.status === "failed" ? `Failed: ${task.title}` : task.title;
+    const messages = (result.notificationMessages ?? [result.text]).filter(message => message.trim());
+    for (const [index, message] of messages.entries()) {
+      const ordinal = messages.length > 1 ? ` (${index + 1} of ${messages.length})` : "";
+      enqueueNtfy(state.deliveries ??= [], { ...channel, title, message }, source,
+        { taskId: task.id, runId, title: task.title, ordinal });
     }
   }
 }
 
 export async function queueNtfyNotification(
-  { scheduledRunId, ...push }: MessageMap["sw:ntfy_queue"]["request"], sender: chrome.runtime.MessageSender,
+  { scheduledRunId, scheduledDocumentId, ...push }: MessageMap["sw:ntfy_queue"]["request"], sender: chrome.runtime.MessageSender,
 ) {
   const id = await serialized(async () => {
     const state = await loadState();
     let schedule: NtfyDelivery["schedule"];
+    let deferred: NtfyDelivery[] | undefined;
     if (scheduledRunId) {
       const run = state.runs.find(run => run.id === scheduledRunId);
       const tab = run && await getRunTab(run.id);
       const task = state.tasks.find(task => task.id === run?.taskId);
-      if (!run || !tab?.claimed || tab.tabId !== sender.tab?.id || sender.frameId !== 0 ||
-          !matchesTaskPage(tab.chatUrl ?? task?.url ?? "", sender.url) || !task) {
+      if (!run || !task || !ownsScheduledDocument(tab, sender, scheduledDocumentId)) {
         throw new Error("The scheduled task is no longer running on this page.");
       }
       schedule = { taskId: task.id, runId: run.id, title: task.title };
+      if (task.notifyWhen) deferred = run.deferredNtfy ??= [];
     }
-    const id = enqueueNtfy(state, push, notificationSource(sender), schedule);
+    const id = enqueueNtfy(deferred ?? (state.deliveries ??= []), push, notificationSource(sender), schedule);
     await saveState(state);
     return id;
   });
@@ -538,9 +551,16 @@ function nudgeNtfyDelivery() {
 async function processNtfyDelivery(): Promise<boolean> {
   const selected = await serialized(async () => {
     const state = await loadState();
-    const deliveries = state.deliveries ?? [];
-    const sorted = deliveries.slice().sort((a, b) => a.nextAttemptAt - b.nextAttemptAt);
-    const next = sorted[0];
+    const groups = new Set<string>();
+    let next: NtfyDelivery | undefined;
+    for (const delivery of state.deliveries ?? []) {
+      if (delivery.schedule) {
+        const group = `${delivery.schedule.runId}:${delivery.push.channelId}`;
+        if (groups.has(group)) continue;
+        groups.add(group);
+      }
+      if (!next || delivery.nextAttemptAt < next.nextAttemptAt) next = delivery;
+    }
     if (!next) {
       await chrome.alarms.clear(DELIVERY_ALARM);
       return;
@@ -555,7 +575,9 @@ async function processNtfyDelivery(): Promise<boolean> {
   });
   if (!selected) return false;
   const delivery = selected;
-  const label = delivery.parts.length > 1 ? ` (${delivery.nextPart + 1}/${delivery.parts.length})` : "";
+  const ordinal = delivery.schedule?.ordinal ?? "";
+  const part = delivery.parts.length > 1 ? ` (${delivery.nextPart + 1}/${delivery.parts.length})` : "";
+  const label = ordinal + part;
   let failure: { reason: string; retry: boolean } | undefined;
   try {
     await publishNtfy({
@@ -648,8 +670,8 @@ async function pump(scheduledAt?: number, prepare: boolean | string = false) {
     const run = task.lastRun;
     if (!run) continue;
     if (run.alert === "pending") {
-      run.alert = task.notifyOnCompletion === false ? "disabled" :
-        await emitScheduledTaskNotification(task.title, run.id, run.result.status) ? "sent" : "unavailable";
+      run.alert = task.notifyOnCompletion === false && !run.result.browserNotification ? "disabled" :
+        await emitScheduledTaskNotification(task.title, run.id, run.result.status, run.result.browserNotification) ? "sent" : "unavailable";
       audit(state, task, { action: "alert", runId: run.id, outcome: run.alert });
       await saveState(state);
     }
@@ -679,7 +701,8 @@ async function pump(scheduledAt?: number, prepare: boolean | string = false) {
         : task.url === active.url);
     });
     if (occupied || sharesChat) continue;
-    const deadline = await startRun(state, task, availability.windowId, now, chatTab);
+    const deadline = await startRun(state, task, availability.windowId, now, chatTab,
+      new Set(bindings.map(binding => binding.tabId)));
     nextWake = Math.min(nextWake, deadline);
   }
   if (Number.isFinite(nextWake)) await wakeAt(nextWake);
@@ -712,7 +735,7 @@ async function advanceRun(state: State, run: ActiveRun, now: number): Promise<nu
     return retryAt > now ? Math.min(run.deadline, retryAt) : run.deadline;
   }
   if (tab.url && tab.url !== "about:blank" && (!sameSite(task.url, tab.url) ||
-      (binding.chatUrl && !matchesTaskPage(binding.chatUrl, tab.url)))) {
+      (!binding.claimed && binding.chatUrl && !matchesTaskPage(binding.chatUrl, tab.url)))) {
     return settle(state, run, { status: "failed", text: "The task tab moved to a different page." });
   }
   if (!binding.claimed && tab.status === "complete" && !tab.pendingUrl && tab.url && sameSite(task.url, tab.url)) {
@@ -730,7 +753,7 @@ async function advanceRun(state: State, run: ActiveRun, now: number): Promise<nu
 }
 
 async function startRun(state: State, task: ScheduledTask, windowId: number, now: number,
-  chatTab?: Awaited<ReturnType<typeof findTaskChat>>,
+  chatTab: Awaited<ReturnType<typeof findTaskChat>>, occupiedTabs: ReadonlySet<number>,
 ): Promise<number> {
   const dueAt = task.nextRunAt;
   task.nextRunAt = nextScheduledRun(task.cron, task.timezone, now);
@@ -745,6 +768,10 @@ async function startRun(state: State, task: ScheduledTask, windowId: number, now
     } else if (task.keepTabOpen) {
       selected = await prepareTaskTab(task.url, windowId, task.conversationId, stagingUrl(run.id), task.resolvedUrl);
     } else {
+      const tab = await chrome.tabs.create({ windowId, active: false, url: stagingUrl(run.id) });
+      selected = { tabId: tab.id, opened: true };
+    }
+    if (selected.tabId !== undefined && occupiedTabs.has(selected.tabId)) {
       const tab = await chrome.tabs.create({ windowId, active: false, url: stagingUrl(run.id) });
       selected = { tabId: tab.id, opened: true };
     }

@@ -56,6 +56,8 @@ export async function createAgent(opts: {
   reminder?: string | null;
   scheduledRun?: boolean;
   scheduledRunId?: string;
+  scheduledDocumentId?: string;
+  deferBrowserNotification?: (input: { title: string; message: string }) => void;
   onNtfyQueued?: (channelId: string) => void;
   onScheduledNotification?: (decision: ScheduledNotificationDecision) => void;
   conversationId?: string;
@@ -78,8 +80,8 @@ export async function createAgent(opts: {
     ...(isAgentPage() ? [] : buildLegacyTools()),
     ...(opts.peerTools ?? []),
     createSearchTool(searchAccountId),
-    ...(ntfy ? createNtfyTool(ntfy, opts.onNtfyQueued, opts.scheduledRunId) : []),
-    ...(notifications?.enabled ? [createNotificationTool(opts.notificationRunId ?? crypto.randomUUID(), opts.notificationTabId)] : []),
+    ...(ntfy ? createNtfyTool(ntfy, opts.onNtfyQueued, opts.scheduledRunId, opts.scheduledDocumentId) : []),
+    ...(notifications?.enabled ? [createNotificationTool(opts.notificationRunId ?? crypto.randomUUID(), opts.notificationTabId, opts.deferBrowserNotification)] : []),
     ...(canSchedule ? createScheduledTaskTools(opts.conversationId) : []),
   ];
   if (opts.scheduledRun && opts.onScheduledNotification) {

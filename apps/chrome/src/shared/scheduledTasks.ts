@@ -66,6 +66,7 @@ export type ScheduledResult = {
   notificationDecision?: ScheduledNotificationDecision;
   queuedNtfyChannelIds?: string[];
   notificationMessages?: string[];
+  browserNotification?: { title: string; message: string };
 };
 export type ScheduledNotificationDecision = "send" | "skip";
 export type ScheduledRun = Pick<ScheduledTask, "url" | "prompt" | "title" | "trigger" | "lastConditionMatched" | "conversationId" | "notifyWhen"> & { id: string; deadline: number };

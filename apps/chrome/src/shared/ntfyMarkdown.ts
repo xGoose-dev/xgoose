@@ -50,22 +50,48 @@ export function formatNtfyMessage(text: string): string {
   return lines.join("\n");
 }
 
-/** The hosted relay accepts 1000 UTF-16 code units per push. Prefer splitting
- * between Markdown blocks or full lines, and keep every part for delivery. */
+/** Split at Markdown boundaries and reopen code fences around continued code. */
 export function splitNtfyMessage(text: string): string[] {
-  let remaining = formatNtfyMessage(text);
+  const message = formatNtfyMessage(text);
+  if (!message) return [];
+  if (message.length <= NTFY_MESSAGE_LIMIT) return [message];
+
+  const markers = [...message.matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)/gmu)]
+    .filter(marker => marker[0].length + marker[1].length + 4 < NTFY_MESSAGE_LIMIT);
+  const closingSize = markers.reduce((size, marker) => Math.max(size, marker[1].length + 1), 0);
   const parts: string[] = [];
-  while (remaining.length > NTFY_MESSAGE_LIMIT) {
-    const prefix = remaining.slice(0, NTFY_MESSAGE_LIMIT);
-    const paragraph = prefix.lastIndexOf("\n\n");
-    const line = prefix.lastIndexOf("\n");
-    const space = prefix.lastIndexOf(" ");
-    const boundary = [paragraph, line, space].find(position => position >= NTFY_MESSAGE_LIMIT / 2);
-    const highSurrogate = /[\uD800-\uDBFF]$/u.test(prefix);
-    const end = boundary ?? (highSurrogate ? NTFY_MESSAGE_LIMIT - 1 : NTFY_MESSAGE_LIMIT);
-    parts.push(remaining.slice(0, end).trimEnd());
-    remaining = remaining.slice(end).trimStart();
+  let fence: { opening: string; delimiter: string } | undefined;
+  let cursor = 0;
+  for (let offset = 0; offset < message.length;) {
+    const opening = fence ? `${fence.opening}\n` : "";
+    const capacity = Math.max(2, NTFY_MESSAGE_LIMIT - closingSize - opening.length);
+    const window = message.slice(offset, offset + capacity);
+    const hasMore = offset + window.length < message.length;
+    const paragraph = window.lastIndexOf("\n\n");
+    const line = window.lastIndexOf("\n");
+    const space = window.lastIndexOf(" ");
+    const boundary = [paragraph, line, fence ? -1 : space].find(position => position >= capacity / 2);
+    const highSurrogate = /[\uD800-\uDBFF]$/u.test(window);
+    let end = hasMore ? offset + (boundary === undefined ? window.length - Number(highSurrogate) : boundary + 1) : message.length;
+    while (cursor < markers.length && markers[cursor].index < end) {
+      const marker = markers[cursor];
+      if (marker.index + marker[0].length > end) {
+        if (marker.index > offset) end = marker.index;
+        break;
+      }
+      cursor++;
+      if (!fence && marker[0].length + closingSize + 3 < NTFY_MESSAGE_LIMIT) {
+        fence = { opening: marker[0], delimiter: marker[1] };
+      } else if (fence && marker[1][0] === fence.delimiter[0] &&
+          marker[1].length >= fence.delimiter.length && !marker[2].trim()) {
+        fence = undefined;
+      }
+    }
+    const body = message.slice(offset, end);
+    const closing = fence && end < message.length ? `${body.endsWith("\n") ? "" : "\n"}${fence.delimiter}` : "";
+    const part = (opening + body + closing).trim();
+    if (part) parts.push(part);
+    offset = end;
   }
-  if (remaining) parts.push(remaining);
   return parts;
 }

@@ -296,7 +296,7 @@ async function bootstrap(): Promise<void> {
   const queuedMessages: PendingPrompt[] = [];
   const queueLabel=(item:PendingPrompt)=>item.text+(item.images.length?` [${item.images.length} image(s)]`:"");
   let agentLoopActive = false;
-  type ScheduledChatTurn = ScheduledRun & { signal: AbortSignal; notificationDecision?: ScheduledNotificationDecision; queuedNtfyChannelIds: Set<string> };
+  type ScheduledChatTurn = ScheduledRun & { signal: AbortSignal; notificationDecision?: ScheduledNotificationDecision; queuedNtfyChannelIds: Set<string>; browserNotification?: ScheduledResult["browserNotification"] };
   let waitingSchedule: { run: ScheduledChatTurn; finish: (result: ScheduledResult) => void } | undefined;
   let peerSessionId = newConversationId();
   let peerModel: PeerModel | undefined;
@@ -807,7 +807,7 @@ async function bootstrap(): Promise<void> {
       }
       abortController.signal.throwIfAborted();
       if (opts.scheduled && currentConvoId) {
-        await send("sw:scheduled_bind_chat", { id: opts.scheduled.id, conversationId: currentConvoId });
+        await send("sw:scheduled_bind_chat", { id: opts.scheduled.id, conversationId: currentConvoId, documentId: scheduledDocumentId });
       }
       await peers.begin(journalRunId);
       abortController.signal.throwIfAborted();
@@ -893,7 +893,8 @@ async function bootstrap(): Promise<void> {
       usageModel = settings.model;
       const bundle = await createAgent({
         settings, reminder, conversationId: currentConvoId ?? undefined,
-        scheduledRun: !!scheduled, scheduledRunId: scheduled?.id,
+        scheduledRun: !!scheduled, scheduledRunId: scheduled?.id, scheduledDocumentId: scheduled ? scheduledDocumentId : undefined,
+        deferBrowserNotification: scheduled?.notifyWhen ? input => { scheduled.browserNotification ??= input; } : undefined,
         onScheduledNotification: scheduled?.notifyWhen ? decision => { scheduled.notificationDecision = decision; } : undefined,
         onNtfyQueued: scheduled ? channelId => { scheduled.queuedNtfyChannelIds.add(channelId); } : undefined,
         allowScheduledTaskCreation: !opts.hidden || !!scheduled,
@@ -1349,7 +1350,7 @@ async function bootstrap(): Promise<void> {
           await new Promise(resolve => setTimeout(resolve, 250));
         }
         signal.throwIfAborted();
-        if (conversationEpoch !== epoch || !matchesTaskPage(run.url, location.href)) {
+        if (conversationEpoch !== epoch || new URL(run.url).origin !== location.origin) {
           throw new Error("The task tab moved to a different page or chat.");
         }
         agentLoopActive = true;
@@ -1379,10 +1380,11 @@ async function bootstrap(): Promise<void> {
         }
       });
       if (scheduled.queuedNtfyChannelIds.size) result.queuedNtfyChannelIds = [...scheduled.queuedNtfyChannelIds];
-      await send("sw:scheduled_finish", { id, result });
+      if (scheduled.browserNotification) result.browserNotification = scheduled.browserNotification;
+      await send("sw:scheduled_finish", { id, result, documentId: scheduledDocumentId });
     } catch (error) {
       if (claimed) await send("sw:scheduled_finish", {
-        id,
+        id, documentId: scheduledDocumentId,
         result: { status: "failed", text: error instanceof Error ? error.message : String(error) },
       }).catch(() => {});
     } finally {

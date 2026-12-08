@@ -32,6 +32,8 @@ jobs:
         run: npm run e2e
       - name: X native skill regression
         run: node tests/browser/x-native-read.mjs
+      - name: Scheduled task regression
+        run: npm run test:scheduled-tasks
       - name: Notification and transcript regression
         run: npm run test:notifications
       - name: Safari viewport regression

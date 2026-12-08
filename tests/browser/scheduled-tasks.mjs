@@ -18,6 +18,7 @@ try {
   const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
   const origin = worker.url().split("/").slice(0, 3).join("/");
   await expect.poll(() => worker.evaluate(() => !!chrome.alarms)).toBe(true);
+  assert.equal(await worker.evaluate(() => chrome.permissions.contains({ permissions: ["unlimitedStorage"] })), true);
   await worker.evaluate(async ({ taskUrl }) => {
     const original = fetch;
     const contains = chrome.permissions.contains.bind(chrome.permissions);
@@ -83,8 +84,14 @@ try {
       const listedTask = listedContent.includes("Agent fixture")
         ? listedContent.match(/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/)?.[0]
         : undefined;
-      const decision = last.role === "user" && text.startsWith("Evaluate the fixture.")
-        ? text.match(/Notification condition: (send|skip)$/)?.[1] : undefined;
+      const decision = userText.startsWith("Evaluate the fixture.")
+        ? userText.match(/Notification condition: (send|skip)$/)?.[1] : undefined;
+      let gatedTool;
+      if (decision === "skip" && last.role === "user") {
+        gatedTool = { name: "send_ntfy_notification", arguments: { channel: "Scheduled fixture", title: "Suppressed fixture", message: "Should be skipped." } };
+      } else if (decision === "skip" && previousCall === "send_ntfy_notification") {
+        gatedTool = { name: "emit_notification", arguments: { title: "Suppressed fixture", message: "Should be skipped." } };
+      }
       const fullAgent = userText === "Exercise the full scheduled Agent.";
       const peerTask = userText.includes("Confirm the scheduled peer fixture.");
       const lastOutput = last.role === "tool" ? (typeof last.content === "string" ? last.content : JSON.stringify(last.content)) : "";
@@ -92,7 +99,7 @@ try {
       if (fullAgent) {
         if (last.role === "user") fullTool = { name: "skill_call", arguments: { skill: "discourse", function: "getTopic", args: { id: 42 } } };
         else if (previousCall === "skill_call" && lastOutput.includes("DISCOURSE_SCHEDULED_EVIDENCE")) {
-          fullTool = { name: "js_exec", arguments: { purpose: "Read fixture", code: 'return document.querySelector("#evidence").textContent;' } };
+          fullTool = { name: "js_exec", arguments: { purpose: "Read fixture", code: 'history.replaceState({}, "", "?scheduled-spa=1"); return document.querySelector("#evidence").textContent;' } };
         } else if (previousCall === "js_exec" && lastOutput.includes("FIXTURE_SITE_RESULT")) {
           fullTool = { name: "spawn_agent", arguments: { task: "Confirm the scheduled peer fixture." } };
         } else if (previousCall === "spawn_agent") {
@@ -106,7 +113,7 @@ try {
         }
       }
       if (peerTask) await new Promise(resolve => setTimeout(resolve, 800));
-      const tool = fullTool ?? (decision ? { name: "set_scheduled_notification", arguments: { decision } }
+      const tool = fullTool ?? gatedTool ?? (decision && (last.role === "user" || previousCall === "emit_notification") ? { name: "set_scheduled_notification", arguments: { decision } }
         : task ? { name: "read_page", arguments: { format: "text", selector: "#evidence" } }
         : (creating || editedCron) && last.role === "user" ? { name: "list_scheduled_tasks", arguments: {} }
         : (creating && listed && !listedTask) || duplicate ? { name: "schedule_task", arguments: { title: "Agent fixture", url: taskUrl, prompt: "Read the scheduled fixture webpage.", cron: "0 0 1 1 *", timezone: "UTC", keepTabOpen: true, notifyOnCompletion: true, createAnother: duplicate } }
@@ -448,7 +455,15 @@ try {
     }).toBe(outcome);
     await worker.evaluate(id => chrome.windows.remove(id), wake);
   };
+  const browserAlertsBeforeSkip = await worker.evaluate(async () => {
+    await chrome.storage.local.set({ "xgoose.notifications.enabled": true });
+    return scheduleFixture.alerts.length;
+  });
   await checkAgentDecision("skip");
+  assert.equal(await worker.evaluate(() => scheduleFixture.alerts.length), browserAlertsBeforeSkip);
+  assert.ok(await worker.evaluate(() => scheduleFixture.requests.some(request =>
+    request.messages.at(-1)?.role === "tool" &&
+    request.messages.findLast(message => message.role === "assistant" && message.tool_calls)?.tool_calls?.[0]?.function?.name === "emit_notification")));
   await expect(auditLog).toContainText("Agent notification decision · Stay silent");
   assert.equal(await worker.evaluate(() => scheduleFixture.ntfy.length), 2);
   for (const [rule, outcome] of [["inconclusive", "no_decision"], ["send", "send"]]) {
@@ -489,38 +504,51 @@ try {
   await jsTask.getByRole("button", { name: "Edit" }).click();
   await options.getByLabel("What should the agent do?").fill("Exercise the full scheduled Agent.");
   await options.getByLabel("Notify only when").fill("");
+  await options.getByLabel("Prepare task tab on enable").check();
   await options.getByRole("button", { name: "Save task" }).click();
 
-  // An unrelated task must enter its JavaScript body before the Agent run finishes.
+  // Two saved chats at the same address need separate tabs when both are due
+  // and the previous website tab has closed.
   await worker.evaluate(async () => {
     scheduleFixture.failuresRemaining = 1;
   });
   const beforeFull = await worker.evaluate(() => scheduleFixture.ntfy.length);
   const digests = ["Multiple documents", ...Array.from({ length: 44 }, (_, i) =>
     `Fixture row ${String(i).padStart(2, "0")} https://other.fixture.test/sources/${i}`)].join("\n");
-  const multi = await options.evaluate(async message => chrome.runtime.sendMessage({
+  const multi = await options.evaluate(async ({ message, url }) => chrome.runtime.sendMessage({
     kind: "sw:scheduled_save", payload: {
-      title: "Parallel JavaScript digest", url: "https://other.fixture.test/",
+      title: "Parallel JavaScript digest", url, keepTabOpen: true, enabled: false,
       prompt: "Fallback", cron: "0 0 1 1 *", timezone: "UTC",
       trigger: { code: `await new Promise(resolve => setTimeout(resolve, 1600)); return [${JSON.stringify(message)}, "Second brief message"];`, action: "notify" },
       ntfyChannels: ["Scheduled fixture", "Second fixture channel"], notifyOnCompletion: false,
     },
-  }), digests);
+  }), { message: digests, url: taskUrl });
   assert.ok(multi?.id || multi?.value?.id, JSON.stringify(multi));
+  await page.close();
   const wake = await worker.evaluate(async () => {
     const key = "xgoose.scheduledTasks";
     const state = (await chrome.storage.local.get(key))[key];
+    state.tasks[1].enabled = true;
+    state.tasks[1].conversationId = crypto.randomUUID();
     for (const task of state.tasks) task.nextRunAt = Date.now() - 1000;
     await chrome.storage.local.set({ [key]: state });
     return (await chrome.windows.create({ focused: false, url: "about:blank" })).id;
   });
   await expect.poll(() => worker.evaluate(async () => {
+    const key = "xgoose.scheduledRunTab";
     const state = (await chrome.storage.local.get("xgoose.scheduledTasks"))["xgoose.scheduledTasks"];
-    return state.runs.map(run => run.deadline - run.startedAt);
-  })).toEqual([600000, 600000]);
-  await expect.poll(async () => (await savedTasks()).every(task => task.lastRun?.finishedAt >= Date.now() - 40_000 &&
-    /Full scheduled Agent completed|Multiple documents/.test(task.lastRun.result.text)), { timeout: 30_000 })
-    .toBe(true).catch(async error => {
+    const bindings = (await chrome.storage.session.get(key))[key] ?? {};
+    return {
+      deadlines: state.runs.map(run => run.deadline - run.startedAt),
+      distinctTabs: new Set(state.runs.map(run => bindings[run.id]?.tabId).filter(Boolean)).size,
+    };
+  })).toEqual({ deadlines: [600000, 600000], distinctTabs: 2 });
+  await expect.poll(async () => (await savedTasks()).map(task => [
+    task.title, task.lastRun?.result.status, task.lastRun?.result.text.split("\n", 1)[0],
+  ]), { timeout: 30_000 }).toEqual([
+    ["Direct JavaScript alert", "completed", "Full scheduled Agent completed."],
+    ["Parallel JavaScript digest", "completed", "Multiple documents"],
+  ]).catch(async error => {
       console.error("full agent diagnostics", (await savedTasks()).map(task => ({ id: task.id, lastRun: task.lastRun })));
       console.error("full agent tool outputs", await worker.evaluate(() => scheduleFixture.requests.slice(-8)
         .map(request => request.messages.slice(-3))));
@@ -544,6 +572,11 @@ try {
   const firstChannelParts = delivered.filter(push => push.title.startsWith("Parallel JavaScript digest (") && push.channelName === "Scheduled fixture");
   const secondChannelParts = delivered.filter(push => push.title.startsWith("Parallel JavaScript digest (") && push.channelName === "Second fixture channel");
   assert.ok(firstChannelParts.length > 1);
+  for (const name of ["Scheduled fixture", "Second fixture channel"]) {
+    const pushes = delivered.filter(push => push.channelName === name && push.title.startsWith("Parallel JavaScript digest"));
+    assert.match(pushes.at(-1).title, /2 of 2/);
+    assert.equal(pushes.at(-1).message, "Second brief message");
+  }
   assert.deepEqual(firstChannelParts.map(push => push.message), secondChannelParts.map(push => push.message));
   for (let i = 0; i < 44; i++) assert.ok(firstChannelParts.some(push => push.message.includes(`/sources/${i}>`)));
   assert.equal(await worker.evaluate(() => scheduleFixture.failedPushes), 1);

@@ -51,7 +51,7 @@ export function emitNotification(input:NotificationRequest,sender:chrome.runtime
   queue=job;return job;
 }
 
-export async function emitScheduledTaskNotification(title: string, runId: string, status: ScheduledResult["status"]): Promise<boolean> {
+export async function emitScheduledTaskNotification(title: string, runId: string, status: ScheduledResult["status"], explicit?: ScheduledResult["browserNotification"]): Promise<boolean> {
   try {
     if (isSafari || !await chrome.permissions.contains({ permissions: ["notifications"] }) || !chrome.notifications) return false;
     installNotificationEvents();
@@ -60,8 +60,8 @@ export async function emitScheduledTaskNotification(title: string, runId: string
     await chrome.notifications.create(SCHEDULED_ALERT_PREFIX + runId, {
       type: "basic",
       iconUrl: chrome.runtime.getURL("images/icon-128.png"),
-      title: translate(status === "completed" ? "Scheduled task complete" : "Scheduled task failed", locale),
-      message: title,
+      title: explicit?.title ?? translate(status === "completed" ? "Scheduled task complete" : "Scheduled task failed", locale),
+      message: explicit?.message ?? title,
     });
     return true;
   } catch {

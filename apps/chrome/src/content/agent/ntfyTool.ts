@@ -4,7 +4,7 @@ import { ntfyPriorities, send, type NtfyAgentStatus } from "@/shared/messages";
 
 import { NTFY_MARKDOWN_GUIDANCE } from "@/shared/ntfyMarkdown";
 
-export function createNtfyTool({ accountId, channels }: NtfyAgentStatus, onQueued?: (channelId: string) => void, scheduledRunId?: string) {
+export function createNtfyTool({ accountId, channels }: NtfyAgentStatus, onQueued?: (channelId: string) => void, scheduledRunId?: string, scheduledDocumentId?: string) {
   const channelIds = new Map(channels.map(({ id, name }) => [name, id]));
   const [first, ...rest] = channelIds.keys();
   if (!accountId || !first) return [];
@@ -21,7 +21,7 @@ export function createNtfyTool({ accountId, channels }: NtfyAgentStatus, onQueue
     label: () => "Send ntfy notification",
     execute: async ({ channel, ...message }) => {
       const channelId = channelIds.get(channel)!;
-      const receipt = await send("sw:ntfy_queue", { accountId, channelId, channelName: channel, ...message, scheduledRunId });
+      const receipt = await send("sw:ntfy_queue", { accountId, channelId, channelName: channel, ...message, scheduledRunId, scheduledDocumentId });
       if (receipt.queued) onQueued?.(channelId);
       return receipt;
     },
