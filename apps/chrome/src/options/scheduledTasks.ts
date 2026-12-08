@@ -16,6 +16,8 @@ export function mountScheduledTasks() {
   const condition = document.querySelector<HTMLFieldSetElement>("#scheduledTaskCondition")!;
   const notifyWhenField = document.querySelector<HTMLElement>("#scheduledTaskNotifyWhenField")!;
   const promptLabel = document.querySelector<HTMLLabelElement>('label[for="scheduledTaskPrompt"]')!;
+  const ntfyEnabled = document.querySelector<HTMLInputElement>("#scheduledTaskNtfyEnabled")!;
+  const ntfyField = document.querySelector<HTMLElement>("#scheduledTaskNtfyField")!;
   const ntfySelect = document.querySelector<HTMLSelectElement>("#scheduledTaskNtfyChannel")!;
   const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   let editing: string | undefined;
@@ -55,6 +57,11 @@ export function mountScheduledTasks() {
   control("taskType").addEventListener("change", updateTaskType);
   control("action").addEventListener("change", updateTaskType);
 
+  function updateNtfyChoice() {
+    ntfyField.hidden = ntfySelect.disabled = !ntfyEnabled.checked;
+  }
+  ntfyEnabled.addEventListener("change", updateNtfyChoice);
+
   async function loadNtfyChannels(selected: string[], saved: ScheduledNtfyDestination[] = []) {
     const version = ++channelVersion;
     const render = (channels: Array<{ id: string; name: string }>) => {
@@ -85,6 +92,8 @@ export function mountScheduledTasks() {
     control("action").value = task?.trigger?.action ?? "notify";
     control("notifyWhen").value = task?.notifyWhen ?? "";
     updateTaskType();
+    ntfyEnabled.checked = !task || editedNtfyChannels.length > 0;
+    updateNtfyChoice();
     void loadNtfyChannels(editedNtfyChannels.map(channel => channel.channelName), editedNtfyChannels);
     control("taskTitle").value = task?.title ?? "";
     control("url").value = task?.url ?? "";
@@ -253,14 +262,17 @@ export function mountScheduledTasks() {
       const channelNames = Array.from(ntfySelect.selectedOptions, option => option.value);
       const unchanged = editing && channelNames.length === editedNtfyChannels.length &&
         editedNtfyChannels.every(channel => channelNames.includes(channel.channelName));
-      await send("sw:scheduled_save", {
+      const wantsNtfy = ntfyEnabled.checked;
+      const useDefaultNtfy = wantsNtfy && channelNames.length === 0;
+      const task = await send("sw:scheduled_save", {
         id: editing,
         title: control("taskTitle").value,
         url: control("url").value,
         cron: control("cron").value,
         timezone: control("timezone").value,
         prompt: control("prompt").value,
-        ntfyChannels: unchanged ? undefined : channelNames,
+        ntfyChannels: !wantsNtfy ? null : unchanged || useDefaultNtfy ? undefined : channelNames,
+        useDefaultNtfy,
         notifyWhen: notifyWhenField.hidden ? null : control("notifyWhen").value.trim() || null,
         trigger: condition.hidden ? null : {
           selector: control("selector").value.trim() || undefined,
@@ -276,7 +288,9 @@ export function mountScheduledTasks() {
       });
       form.hidden = true;
       add.focus();
-      status.textContent = translate("Task saved.");
+      const hasNtfy = taskNtfyDestinations(task).length > 0;
+      status.textContent = translate(wantsNtfy && !hasNtfy ? "Task saved. Enable ntfy and choose a channel in this task to receive notifications." : "Task saved.");
+      if (useDefaultNtfy && hasNtfy) document.dispatchEvent(new Event("xgoose-ntfy-refresh"));
       await refresh();
     } catch (error) {
       report(error);

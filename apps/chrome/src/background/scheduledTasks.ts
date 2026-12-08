@@ -18,7 +18,7 @@ import {
 import { emitScheduledTaskNotification } from "./notifications";
 import { nextScheduledRun } from "./scheduledCron";
 import { compileScheduledCondition } from "@/shared/scheduledCondition";
-import { listNtfyChannels, NtfyRequestError, notificationSource, publishNtfy, type NtfyPush, type NtfySource } from "./ntfy";
+import { defaultScheduledNtfyDestinations, listNtfyChannels, NtfyRequestError, notificationSource, publishNtfy, type NtfyPush, type NtfySource } from "./ntfy";
 import { NTFY_MESSAGE_MAX_BYTES, splitNtfyMessage } from "@/shared/ntfyMarkdown";
 import type { MessageMap } from "@/shared/messages";
 import { failureReason } from "@/shared/analytics";
@@ -252,18 +252,19 @@ export function saveScheduledTask(
     const requested = patch ?? input;
     const channelNames = "ntfyChannels" in requested ? requested.ntfyChannels
       : "ntfyChannel" in requested && requested.ntfyChannel !== undefined ? (requested.ntfyChannel ? [requested.ntfyChannel] : []) : undefined;
-    const ntfyDestinations = channelNames === undefined
-      ? (existing ? taskNtfyDestinations(existing) : [])
-      : await resolveNtfyChannels(channelNames ?? []);
     const trigger = fields.trigger === undefined ? existing?.trigger : fields.trigger;
     const notifyWhen = fields.notifyWhen === undefined ? existing?.notifyWhen : fields.notifyWhen;
     if (trigger?.expression && !trigger.code) compileScheduledCondition(trigger.expression);
-    if (trigger?.action === "notify" && !ntfyDestinations.length) throw new Error("Choose an ntfy channel for the JavaScript notification.");
     if (trigger?.action === "notify" && notifyWhen) throw new Error("A direct JavaScript notification cannot use an Agent notification condition.");
     const sameTrigger = existing?.url === url.href && JSON.stringify(existing.trigger) === JSON.stringify(trigger);
     const enabled = ("enabled" in input ? input.enabled : undefined) ?? existing?.enabled ?? true;
     const sameSchedule = existing && existing.cron === fields.cron && existing.timezone === fields.timezone
       && (existing.enabled || !enabled);
+    const nextRunAt = sameSchedule ? existing.nextRunAt : nextScheduledRun(fields.cron, fields.timezone, Date.now());
+    const ntfyDestinations = channelNames !== undefined ? await resolveNtfyChannels(channelNames ?? [])
+      : existing && !("useDefaultNtfy" in input && input.useDefaultNtfy) ? taskNtfyDestinations(existing)
+      : await defaultScheduledNtfyDestinations();
+    if (trigger?.action === "notify" && !ntfyDestinations.length) throw new Error("Choose an ntfy channel for the JavaScript notification.");
     const task: ScheduledTask = {
       ...fields,
       url: url.href,
@@ -284,7 +285,7 @@ export function saveScheduledTask(
       missedRunPolicy: fields.missedRunPolicy ?? existing?.missedRunPolicy ?? DEFAULT_MISSED_RUN_POLICY,
       id: existing?.id ?? crypto.randomUUID(),
       enabled,
-      nextRunAt: sameSchedule ? existing.nextRunAt : nextScheduledRun(fields.cron, fields.timezone, Date.now()),
+      nextRunAt,
       lastRun: existing?.lastRun,
     };
     if (!existing) {

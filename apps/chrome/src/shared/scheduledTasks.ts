@@ -30,7 +30,7 @@ export const scheduledTaskFields = z.object({
 });
 export type ScheduledTaskFields = z.infer<typeof scheduledTaskFields>;
 export type ScheduledTaskSave =
-  | (ScheduledTaskFields & { id?: string; enabled?: boolean; sourceConversationId?: string; createAnother?: boolean })
+  | (ScheduledTaskFields & { id?: string; enabled?: boolean; sourceConversationId?: string; createAnother?: boolean; useDefaultNtfy?: boolean })
   | { id: string; patch: Partial<ScheduledTaskFields>; sourceConversationId?: string };
 
 export type ScheduledNtfyDestination = { accountId: string; channelId: string; channelName: string };

@@ -294,9 +294,11 @@
                 </div>
                 <label class="scheduled-task-enabled"><input name="keepTabOpen" type="checkbox" aria-describedby="keepTaskTabHint"><span>Prepare task tab on enable</span></label>
                 <p class="hint" id="keepTaskTabHint">Open the target page in the background if needed and keep the browser from discarding it.</p>
-                <div class="field">
+                <label class="scheduled-task-enabled"><input id="scheduledTaskNtfyEnabled" type="checkbox" checked><span>Send ntfy notifications</span></label>
+                <div class="field" id="scheduledTaskNtfyField">
                   <label class="field-label" for="scheduledTaskNtfyChannel">ntfy channel</label>
-                  <select id="scheduledTaskNtfyChannel" name="ntfyChannels" multiple size="4"></select>
+                  <select id="scheduledTaskNtfyChannel" name="ntfyChannels" multiple size="4" aria-describedby="scheduledTaskNtfyHint"></select>
+                  <p class="hint" id="scheduledTaskNtfyHint">Leave blank to use your first ntfy channel. If ntfy is enabled and you have no channels, xgoose creates a Scheduled tasks channel.</p>
                 </div>
                 <label class="scheduled-task-enabled"><input name="notifyOnCompletion" type="checkbox" checked><span>Send browser completion notifications</span></label>
                 <div class="field" id="scheduledTaskNotifyWhenField">

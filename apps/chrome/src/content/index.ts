@@ -637,6 +637,7 @@ async function bootstrap(): Promise<void> {
   }
 
   panel.onLoadConversation(async (id) => {
+    if (pendingScheduledTurn && id === currentConvoId) return;
     await stopBeforeConversationSwitch();
     await peers.reset(); peerModel = undefined;
     snapshotInFlightToMessages();

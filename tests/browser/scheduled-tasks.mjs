@@ -22,7 +22,7 @@ try {
   await worker.evaluate(async ({ taskUrl }) => {
     const original = fetch;
     const contains = chrome.permissions.contains.bind(chrome.permissions);
-    globalThis.scheduleFixture = { alerts: [], requests: [], telemetry: [], ntfy: [], listener: null, ntfyEnabled: false, channel: null, extraChannel: { id: "4882df33-2861-4bbb-9932-84d0aa82854e", name: "Second fixture channel" }, failuresRemaining: 0, failedPushes: 0 };
+    globalThis.scheduleFixture = { alerts: [], requests: [], telemetry: [], ntfy: [], listener: null, ntfyEnabled: false, channel: null, channelCreations: 0, extraChannel: { id: "4882df33-2861-4bbb-9932-84d0aa82854e", name: "Second fixture channel" }, failuresRemaining: 0, failedPushes: 0 };
     const fixture = globalThis.scheduleFixture;
     chrome.permissions.contains = opts => opts.permissions?.includes("notifications") ? Promise.resolve(true) : contains(opts);
     chrome.notifications = {
@@ -47,6 +47,7 @@ try {
           if (request.method === "PATCH" && payload.channelId !== fixture.channel?.id) {
             return Response.json({ error: "not_found" }, { status: 404 });
           }
+          if (request.method === "POST") fixture.channelCreations++;
           fixture.channel = {
             id: "4882df33-2861-4bbb-9932-84d0aa82854d", topic: "27ea08ef-c9b9-4dc3-a5e5-6a864f0c2df3", name: payload.name,
           };
@@ -73,11 +74,17 @@ try {
       const last = body.messages.at(-1);
       const text = Array.isArray(last.content) ? last.content.map(part => part.text ?? "").join("") : last.content;
       const task = last.role === "user" && text === "Read the scheduled fixture webpage.";
+      if (task && fixture.pauseTaskRead) await new Promise(resolve => { fixture.resumeTaskRead = resolve; });
       const duplicate = last.role === "user" && text === "误调用创建工具的回归测试。";
       const latestUser = body.messages.findLast(message => message.role === "user");
       const userText = typeof latestUser.content === "string" ? latestUser.content
         : latestUser.content.map(part => part.text ?? "").join("");
-      const creating = userText === "Create a recurring fixture task.";
+      const creationTitle = new Map([
+        ["Create a recurring fixture task.", "Agent fixture"],
+        ["Create a task with default ntfy.", "Default Agent ntfy"],
+        ["Create a task without notifications.", "No Agent notifications"],
+      ]).get(userText);
+      const creating = Boolean(creationTitle);
       const profileLookup = userText === "List the saved fixture schedules.";
       const deleting = userText === "Delete the parallel JavaScript digest schedule.";
       const editFromAnotherPage = userText === "Update the existing alert from another page on the same site.";
@@ -124,7 +131,12 @@ try {
       const tool = fullTool ?? gatedTool ?? (decision && (last.role === "user" || previousCall === "emit_notification") ? { name: "set_scheduled_notification", arguments: { decision } }
         : task ? { name: "read_page", arguments: { format: "text", selector: "#evidence" } }
         : (creating || editedCron || profileLookup || deleting) && last.role === "user" ? { name: "list_scheduled_tasks", arguments: {} }
-        : (creating && listed && !listedTask) || duplicate ? { name: "schedule_task", arguments: { title: "Agent fixture", url: taskUrl, prompt: "Read the scheduled fixture webpage.", cron: "0 0 1 1 *", timezone: "UTC", keepTabOpen: true, notifyOnCompletion: true, createAnother: duplicate } }
+        : (creating && listed && !listedTask) || duplicate ? { name: "schedule_task", arguments: {
+          title: creationTitle ?? "Agent fixture", url: taskUrl, cron: "0 0 1 1 *", timezone: "UTC", createAnother: duplicate,
+          prompt: !creationTitle || creationTitle === "Agent fixture" ? "Read the scheduled fixture webpage." : creationTitle,
+          keepTabOpen: !creationTitle || creationTitle === "Agent fixture", notifyOnCompletion: creationTitle !== "No Agent notifications",
+          ...(creationTitle === "No Agent notifications" ? { ntfyChannels: null } : {}),
+        } }
         : editedCron && listedTask ? { name: "update_scheduled_task", arguments: { id: listedTask, patch: { cron: editedCron } } }
         : deleteTarget ? { name: "delete_scheduled_task", arguments: { id: deleteTarget.id } }
           : null);
@@ -191,6 +203,10 @@ try {
   await flag.check();
   await expect(controls).toBeVisible();
   await options.getByRole("button", { name: "Add task" }).click();
+  const taskNtfy = options.getByRole("checkbox", { name: "Send ntfy notifications" });
+  await expect(taskNtfy).toBeChecked();
+  await taskNtfy.uncheck();
+  await expect(options.getByLabel("ntfy channel", { exact: true })).toBeHidden();
   await options.getByLabel("Task name").fill("Manual fixture");
   await options.getByLabel("Website URL").fill(taskUrl);
   await options.getByLabel("What should the agent do?").fill("Summarize the site.");
@@ -308,9 +324,19 @@ try {
     await chrome.storage.local.set({ [key]: state });
     return (await chrome.windows.create({ focused: false, url: "about:blank" })).id;
   });
-  await worker.evaluate(() => chrome.storage.local.set({ "xgoose.notifications.enabled": true }));
+  await worker.evaluate(async () => {
+    await chrome.storage.local.set({ "xgoose.notifications.enabled": true });
+    scheduleFixture.pauseTaskRead = true;
+  });
   const beforeRunNow = (await savedTasks())[0];
   await scheduled.getByRole("button", { name: "Run now", exact: true }).click();
+  await expect.poll(() => worker.evaluate(() => typeof scheduleFixture.resumeTaskRead)).toBe("function");
+  await page.locator(".btn-history").click();
+  await page.locator(".history-item.current .history-item-body").click();
+  await worker.evaluate(() => {
+    scheduleFixture.pauseTaskRead = false;
+    scheduleFixture.resumeTaskRead();
+  });
   await expect.poll(() => worker.evaluate(async () => {
     const state = (await chrome.storage.local.get("xgoose.scheduledTasks"))["xgoose.scheduledTasks"];
     return state.tasks[0].lastRun?.alert;
@@ -409,16 +435,8 @@ try {
   await expect(ntfyFlag).toBeEnabled();
   await expect(ntfyFlag).not.toBeChecked();
   await ntfyFlag.check();
-  await ntfySettings.getByLabel("New channel name").fill("Channel before rename");
-  await ntfySettings.getByRole("button", { name: "Create channel" }).click();
-  const channel = ntfySettings.locator("article");
-  await expect(channel).toContainText("Channel before rename");
-  await channel.getByRole("button", { name: "Rename", exact: true }).click();
-  await ntfySettings.getByLabel("Channel name", { exact: true }).fill("Scheduled fixture");
-  await ntfySettings.getByRole("button", { name: "Save name" }).click();
-  await expect(channel).toContainText("Scheduled fixture");
-  await expect(channel.getByRole("link", { name: "Open subscription" })).toHaveAttribute("href", "https://ntfy.fixture.test/27ea08ef-c9b9-4dc3-a5e5-6a864f0c2df3");
   await options.getByRole("button", { name: "Add task" }).click();
+  await expect(taskNtfy).toBeChecked();
   await options.getByLabel("Task name").fill("Direct JavaScript alert");
   await options.getByLabel("Website URL").fill(taskUrl);
   await options.getByLabel("Task type").selectOption("javascript");
@@ -428,16 +446,21 @@ try {
   await options.getByLabel("Cron expression").fill("0 0 1 1 *");
   await options.getByLabel("Time zone").fill("UTC");
   await options.getByLabel("Send browser completion notifications").uncheck();
-  const taskChannel = options.getByLabel("ntfy channel", { exact: true });
-  await expect(taskChannel.locator("option", { hasText: "Scheduled fixture" })).toHaveCount(1);
-  await taskChannel.selectOption("Scheduled fixture");
   await options.getByRole("button", { name: "Save task" }).click();
   const jsTask = section.locator("article").filter({ hasText: "Direct JavaScript alert" });
-  await expect(jsTask).toBeVisible();
+  await expect(jsTask).toContainText("ntfy · Scheduled tasks");
+  const channel = ntfySettings.locator("article");
+  await expect(channel).toContainText("Scheduled tasks");
+  await channel.getByRole("button", { name: "Rename", exact: true }).click();
+  await ntfySettings.getByLabel("Channel name", { exact: true }).fill("Scheduled fixture");
+  await ntfySettings.getByRole("button", { name: "Save name" }).click();
+  await expect(channel).toContainText("Scheduled fixture");
+  await expect(channel.getByRole("link", { name: "Open subscription" })).toHaveAttribute("href", "https://ntfy.fixture.test/27ea08ef-c9b9-4dc3-a5e5-6a864f0c2df3");
   const [legacyTask] = await savedTasks();
   await options.evaluate(async id => {
     await chrome.runtime.sendMessage({ kind: "sw:scheduled_save", payload: { id, patch: {
       trigger: { selector: "#evidence", expression: 'snapshot.exists && snapshot.text.includes("FIXTURE_SITE_RESULT")', action: "notify" },
+      ntfyChannels: ["Scheduled fixture"],
     } } });
   }, legacyTask.id);
   async function checkCondition(expected) {
@@ -759,6 +782,14 @@ try {
   await expect.poll(() => worker.evaluate(name => chrome.alarms.get(name), alarmName)).toBe(undefined);
   await expect(auditLog.getByText("Task removed", { exact: false })).toHaveCount(4);
   assert.ok(!listPage.isClosed());
+
+  for (const request of ["Create a task with default ntfy.", "Create a task without notifications."]) {
+    const creation = await sendFromFreshPage(taskUrl, request, "Interactive fixture answered.");
+    await expect(creation.locator('[data-tool-name="schedule_task"].done')).toHaveCount(1);
+    await creation.close();
+  }
+  assert.deepEqual((await savedTasks()).map(task => task.ntfyChannels), [["Scheduled fixture"], []]);
+  assert.equal(await worker.evaluate(() => scheduleFixture.channelCreations), 1);
 
   console.log("Scheduled tasks passed: list-before-save instructions, duplicate prevention, Agent updates and deletion, delete and run-now buttons, alarms, chat and tab recovery, audit and telemetry, in-extension ntfy setup, JS and Agent conditional delivery, and disable.");
 } finally {

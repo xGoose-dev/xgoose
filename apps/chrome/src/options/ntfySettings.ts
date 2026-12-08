@@ -139,6 +139,7 @@ export async function mountNtfySettings() {
   }
 
   retry.addEventListener("click", () => { void load(); });
+  document.addEventListener("xgoose-ntfy-refresh", () => { void load(); });
   flag.addEventListener("change", () => {
     const enabled = flag.checked;
     void request(id => send("sw:ntfy_settings", { accountId: id, enabled }), state => {

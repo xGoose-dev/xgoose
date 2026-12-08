@@ -2,6 +2,7 @@ import { z } from "zod";
 import { formatNtfyMessage } from "@/shared/ntfyMarkdown";
 import { apiFetch, getAccount } from "@/shared/account";
 import type { MessageMap, NtfyAgentStatus } from "@/shared/messages";
+import type { ScheduledNtfyDestination } from "@/shared/scheduledTasks";
 import { withHostedSession } from "./hostedSession";
 import { hostCapabilities, isSafari } from "@/shared/host";
 
@@ -48,17 +49,12 @@ export async function listNtfyChannels(): Promise<NtfyAgentStatus> {
   return result;
 }
 
-async function manageNtfy(
-  sender: chrome.runtime.MessageSender,
+async function requestNtfy(
   accountId: string,
   path: string,
   method: "GET" | "PUT" | "POST" | "PATCH",
   payload?: object,
 ) {
-  if (sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL("options.html")) {
-    throw new Error("Manage ntfy in xgoose settings.");
-  }
-  if (!await supported()) throw new Error("ntfy notifications are available on desktop.");
   const response = await withHostedSession(account => apiFetch(path, {
     method,
     bearer: account.accessToken,
@@ -67,8 +63,20 @@ async function manageNtfy(
     body: payload ? JSON.stringify(payload) : undefined,
     signal: AbortSignal.timeout(8000),
   }), { accountId });
+  if (response.ok && method !== "GET") channelCache = undefined;
+  return response;
+}
+
+async function manageNtfy(
+  sender: chrome.runtime.MessageSender,
+  ...request: Parameters<typeof requestNtfy>
+) {
+  if (sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL("options.html")) {
+    throw new Error("Manage ntfy in xgoose settings.");
+  }
+  if (!await supported()) throw new Error("ntfy notifications are available on desktop.");
+  const response = await requestNtfy(...request);
   if (!response.ok) throw new Error(response.error);
-  if (method !== "GET") channelCache = undefined;
   return response.data;
 }
 
@@ -90,6 +98,33 @@ export async function saveNtfyChannel(
   const data = await manageNtfy(sender, accountId, "/me/notifications/channels",
     channelId ? "PATCH" : "POST", channelId ? { name, channelId } : { name });
   return channelSchema.parse(data);
+}
+
+export async function defaultScheduledNtfyDestinations(): Promise<ScheduledNtfyDestination[]> {
+  if (!await supported()) return [];
+  const accountId = (await getAccount())?.user.id;
+  if (!accountId) return [];
+  const readSettings = async () => {
+    const response = await requestNtfy(accountId, "/me/notifications", "GET");
+    if (!response.ok) throw new Error(response.error);
+    return settingsSchema.parse(response.data);
+  };
+  const settings = await readSettings();
+  if (!settings.enabled) return [];
+
+  let channel = settings.channels[0];
+  if (!channel) {
+    const response = await requestNtfy(accountId, "/me/notifications/channels", "POST", { name: "Scheduled tasks" });
+    if (response.ok) channel = channelSchema.parse(response.data);
+    else {
+      if (response.status !== 409) throw new Error(response.error);
+      const updated = await readSettings();
+      if (!updated.enabled) return [];
+      channel = updated.channels[0];
+      if (!channel) throw new Error(response.error);
+    }
+  }
+  return [{ accountId, channelId: channel.id, channelName: channel.name }];
 }
 
 export function notificationSource(sender: chrome.runtime.MessageSender) {

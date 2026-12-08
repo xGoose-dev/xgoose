@@ -22,13 +22,13 @@ export function createScheduledTaskTools(sourceConversationId?: string) {
     description: "Create a distinct recurring website task after checking list_scheduled_tasks for an equivalent one. For changes to an existing task, use update_scheduled_task. Use five-field cron and an IANA time zone. A JavaScript condition can send directly to ntfy or continue in the chat when matched.",
     inputSchema: scheduledTaskFields.extend({
       url: scheduledTaskFields.shape.url.optional().describe("Website URL. Omit it to use the current page."),
-      timezone: scheduledTaskFields.shape.timezone.optional().describe("IANA time zone. Omit it to use the browser's current time zone."),
+      timezone: scheduledTaskFields.shape.timezone.optional().describe("Use the IANA time zone specified by the user. If the user gives a time without a zone, omit this field so the time is interpreted in the browser's current time zone."),
       createAnother: z.boolean().optional().describe("Set true only when the user explicitly asks for a separate additional schedule for a website or chat that already has one."),
-      ntfyChannels: scheduledTaskFields.shape.ntfyChannels.describe("Names of the ntfy channels selected by the user for this task."),
+      ntfyChannels: scheduledTaskFields.shape.ntfyChannels.describe("Omit to use the account's default ntfy channel. Pass names only for channels the user selects, or null if the user asks for no ntfy notifications."),
       notifyWhen: scheduledTaskFields.shape.notifyWhen.describe("Condition stated by the user that the Agent should verify against the page before sending a browser or ntfy notification. Omit for automatic delivery. Use the JS trigger alone for direct JavaScript notifications."),
       trigger: scheduledTaskFields.shape.trigger.describe("Optional JavaScript condition. Supply async-capable code as a function body with return. It runs in the page and can use document, fetch, signal, previouslyMatched, and snapshot. An optional selector populates snapshot. Return false, true, a message, or an array of messages. The notify action sends the returned messages (or the saved message for true). The agent action runs the prompt on match."),
       keepTabOpen: scheduledTaskFields.shape.keepTabOpen.describe("When enabled, prepare the target tab ahead of the first run and protect it from browser tab discarding. Default: false."),
-      notifyOnCompletion: scheduledTaskFields.shape.notifyOnCompletion.describe("Enable browser notifications, subject to any notification condition. Default: true."),
+      notifyOnCompletion: scheduledTaskFields.shape.notifyOnCompletion.describe("Enable browser notifications, subject to any notification condition. Default: true. If the user asks for no notifications, set this to false and ntfyChannels to null."),
       missedRunPolicy: scheduledTaskFields.shape.missedRunPolicy.describe("Use skip if the user wants to skip times when the browser is closed, or run_on_reopen to run once when it opens again. Default: run_on_reopen."),
     }),
     label: () => "Schedule website task",
@@ -39,7 +39,11 @@ export function createScheduledTaskTools(sourceConversationId?: string) {
         url: input.url ?? location.href,
         timezone: input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
-      return taskReceipt(task);
+      const receipt = taskReceipt(task);
+      const wantsDefault = input.ntfyChannels === undefined && input.ntfyChannel === undefined;
+      return wantsDefault && !receipt.ntfyChannels.length
+        ? { ...receipt, ntfySetup: "Enable ntfy in xgoose settings, then choose a channel for this task." }
+        : receipt;
     },
   });
   const list = defineTool({
