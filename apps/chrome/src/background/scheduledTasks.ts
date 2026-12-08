@@ -477,7 +477,9 @@ async function settle(state: State, run: ActiveRun, result?: ScheduledResult) {
     const finishedAt = Date.now();
     const condition = result?.condition;
     const triggered = !condition || condition === "matched";
-    const decision = task.notifyWhen && result?.status === "completed" ? result.notificationDecision : undefined;
+    const decision = task.notifyWhen && result?.status === "completed"
+      ? result.notificationDecision ?? (run.deferredNtfy?.length ? "send" : undefined)
+      : undefined;
     const actionable = triggered && (!task.notifyWhen || decision === "send");
     if (task.notifyWhen && result && triggered) {
       audit(state, task, { action: "notification_decision", runId: run.id, outcome: decision ?? "no_decision" });
@@ -499,7 +501,7 @@ async function settle(state: State, run: ActiveRun, result?: ScheduledResult) {
     if (result) task.lastRun = {
       id: run.id,
       finishedAt,
-      result,
+      result: decision ? { ...result, notificationDecision: decision } : result,
       alert,
       ntfyAlert,
     };

@@ -100,9 +100,11 @@ try {
         ? listedContent.match(/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/)?.[0]
         : undefined;
       const decision = userText.startsWith("Evaluate the fixture.")
-        ? userText.match(/Notification condition: (send|skip)$/)?.[1] : undefined;
+        ? userText.match(/Notification condition: (send|skip|ntfy)$/)?.[1] : undefined;
       let gatedTool;
-      if (decision === "skip" && last.role === "user") {
+      if (decision === "ntfy" && last.role === "user") {
+        gatedTool = { name: "send_ntfy_notification", arguments: { channel: "Scheduled fixture", title: "Agent requested delivery", message: "The condition matched." } };
+      } else if (decision === "skip" && last.role === "user") {
         gatedTool = { name: "send_ntfy_notification", arguments: { channel: "Scheduled fixture", title: "Suppressed fixture", message: "Should be skipped." } };
       } else if (decision === "skip" && previousCall === "send_ntfy_notification") {
         gatedTool = { name: "emit_notification", arguments: { title: "Suppressed fixture", message: "Should be skipped." } };
@@ -521,15 +523,16 @@ try {
     request.messages.findLast(message => message.role === "assistant" && message.tool_calls)?.tool_calls?.[0]?.function?.name === "emit_notification")));
   await expect(auditLog).toContainText("Agent notification decision · Stay silent");
   assert.equal(await worker.evaluate(() => scheduleFixture.ntfy.length), 2);
-  for (const [rule, outcome] of [["inconclusive", "no_decision"], ["send", "send"]]) {
+  for (const [rule, outcome] of [["inconclusive", "no_decision"], ["ntfy", "send"], ["send", "send"]]) {
     await jsTask.getByRole("button", { name: "Edit" }).click();
     await options.getByLabel("Notify only when").fill(rule);
     await options.getByRole("button", { name: "Save task" }).click();
     await expect(jsTask).toContainText(`Notify only when · ${rule}`);
     await checkAgentDecision(outcome);
     if (outcome === "no_decision") assert.equal(await worker.evaluate(() => scheduleFixture.ntfy.length), 2);
+    if (rule === "ntfy") await expect.poll(() => worker.evaluate(() => scheduleFixture.ntfy.at(-1)?.title)).toBe("Agent requested delivery");
   }
-  await expect.poll(() => worker.evaluate(() => scheduleFixture.ntfy.length)).toBe(3);
+  await expect.poll(() => worker.evaluate(() => scheduleFixture.ntfy.length)).toBe(4);
   await expect.poll(() => worker.evaluate(() => scheduleFixture.telemetry.some(event =>
     event.name === "scheduled_task_notification_decision" && event.params.outcome === "send" && event.params.flow_id
   )), { timeout: 12_000 }).toBe(true);
@@ -544,7 +547,7 @@ try {
   }, deletedChat);
   assert.deepEqual(await getChats(), []);
   await checkAgentDecision("send");
-  await expect.poll(() => worker.evaluate(() => scheduleFixture.ntfy.length)).toBe(4);
+  await expect.poll(() => worker.evaluate(() => scheduleFixture.ntfy.length)).toBe(5);
   const replacementChat = (await currentRun()).chat;
   assert.notEqual(replacementChat, originalChat);
   assert.deepEqual((await getChats()).map(chat => chat.id), [replacementChat]);
