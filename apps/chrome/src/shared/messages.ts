@@ -36,8 +36,14 @@ export const ntfyPriorities = ["low", "normal", "high", "urgent"] as const;
 
 export type NtfyAgentChannel = { id: string; name: string };
 export type NtfyAgentStatus = { accountId?: string; channels: NtfyAgentChannel[] };
+export type NtfyChannel = NtfyAgentChannel & { topic: string };
+export type NtfySettings =
+  | { available: boolean; enabled: false }
+  | { available: true; enabled: true; server: string; channels: NtfyChannel[] };
 
 export type MessageMap = {
+  "sw:ntfy_settings": { request: { accountId: string; enabled?: boolean }; response: NtfySettings };
+  "sw:ntfy_save_channel": { request: { accountId: string; name: string; channelId?: string }; response: NtfyChannel };
   "sw:ntfy_channels": { request: void; response: NtfyAgentStatus };
   "sw:ntfy_send": {
     request: {
@@ -50,6 +56,29 @@ export type MessageMap = {
     };
     response: { sent: true; id: string };
   };
+  "sw:ntfy_queue": {
+    request: MessageMap["sw:ntfy_send"]["request"] & { scheduledRunId?: string };
+    response: { queued: true; id: string };
+  };
+  "sw:scheduled_list": { request: void; response: import("./scheduledTasks").ScheduledTaskList };
+  "sw:scheduled_agent_list": {
+    request: { sourceConversationId?: string };
+    response: Pick<import("./scheduledTasks").ScheduledTask, "id" | "title" | "url" | "cron" | "timezone" | "prompt" | "enabled" | "ntfyChannels">[];
+  };
+  "sw:scheduled_flag": { request: { enabled: boolean }; response: void };
+  "sw:scheduled_save": {
+    request: import("./scheduledTasks").ScheduledTaskSave;
+    response: import("./scheduledTasks").ScheduledTask;
+  };
+  "sw:scheduled_delete": { request: { id: string }; response: void };
+  "sw:scheduled_enabled": { request: { id: string; enabled: boolean }; response: void };
+  "sw:scheduled_claim": { request: { id: string; documentId: string } | undefined; response: import("./scheduledTasks").ScheduledRun | null };
+  "sw:scheduled_bind_chat": { request: { id: string; conversationId: string }; response: void };
+  "sw:scheduled_tab_ready": { request: void; response: void };
+  "sw:scheduled_finish": { request: { id: string; result: import("./scheduledTasks").ScheduledResult }; response: void };
+  "cs:scheduled_ping": { request: { url: string }; response: { conversationId: string | null; documentId: string } | null };
+  "cs:scheduled_start": { request: { id: string; url: string }; response: boolean };
+  "cs:scheduled_cancel": { request: { id: string }; response: void };
   "sw:search_web": {request:{query:string;requestId:string;accountId:string};response:import("./search").SearchReply};
   "sw:search_abort": {request:{requestId:string};response:void};
   "sw:notification_status": {request:void;response:{supported:boolean;enabled:boolean}};

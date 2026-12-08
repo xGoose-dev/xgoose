@@ -1,10 +1,21 @@
 import { z } from "zod";
+import { formatNtfyMessage } from "@/shared/ntfyMarkdown";
 import { apiFetch, getAccount } from "@/shared/account";
 import type { MessageMap, NtfyAgentStatus } from "@/shared/messages";
 import { withHostedSession } from "./hostedSession";
 import { hostCapabilities, isSafari } from "@/shared/host";
 
 const ntfyChannelsSchema = z.object({ channels: z.array(z.object({ id: z.string(), name: z.string() })) });
+const channelSchema = z.object({ id: z.string().uuid(), name: z.string(), topic: z.string().uuid() });
+const settingsSchema = z.discriminatedUnion("enabled", [
+  z.object({ available: z.boolean(), enabled: z.literal(false) }),
+  z.object({
+    available: z.literal(true),
+    enabled: z.literal(true),
+    server: z.string().url().startsWith("https://"),
+    channels: z.array(channelSchema),
+  }),
+]);
 
 let channelCache: { accountId: string; expiresAt: number; result: Promise<NtfyAgentStatus> } | undefined;
 
@@ -34,7 +45,51 @@ export async function listNtfyChannels(): Promise<NtfyAgentStatus> {
   return result;
 }
 
-function notificationSource(sender: chrome.runtime.MessageSender) {
+async function manageNtfy(
+  sender: chrome.runtime.MessageSender,
+  accountId: string,
+  path: string,
+  method: "GET" | "PUT" | "POST" | "PATCH",
+  payload?: object,
+) {
+  if (sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL("options.html")) {
+    throw new Error("Manage ntfy in xgoose settings.");
+  }
+  if (!await supported()) throw new Error("ntfy notifications are available on desktop.");
+  const response = await withHostedSession(account => apiFetch(path, {
+    method,
+    bearer: account.accessToken,
+    credentials: "omit",
+    redirect: "error",
+    body: payload ? JSON.stringify(payload) : undefined,
+    signal: AbortSignal.timeout(8000),
+  }), { accountId });
+  if (!response.ok) throw new Error(response.error);
+  if (method !== "GET") channelCache = undefined;
+  return response.data;
+}
+
+export async function ntfySettings(
+  { accountId, enabled }: MessageMap["sw:ntfy_settings"]["request"],
+  sender: chrome.runtime.MessageSender,
+) {
+  const path = "/me/notifications";
+  const data = enabled === undefined
+    ? await manageNtfy(sender, accountId, path, "GET")
+    : await manageNtfy(sender, accountId, path, "PUT", { enabled });
+  return settingsSchema.parse(data);
+}
+
+export async function saveNtfyChannel(
+  { accountId, name, channelId }: MessageMap["sw:ntfy_save_channel"]["request"],
+  sender: chrome.runtime.MessageSender,
+) {
+  const data = await manageNtfy(sender, accountId, "/me/notifications/channels",
+    channelId ? "PATCH" : "POST", channelId ? { name, channelId } : { name });
+  return channelSchema.parse(data);
+}
+
+export function notificationSource(sender: chrome.runtime.MessageSender) {
   const source = { browser: hostCapabilities.platform, locale: navigator.language };
   const rawUrl = sender.url ?? sender.tab?.url;
   if (!rawUrl || !URL.canParse(rawUrl)) return source;
@@ -50,22 +105,30 @@ function notificationSource(sender: chrome.runtime.MessageSender) {
   return { ...source, url: url.href, pageTitle };
 }
 
-export async function sendNtfy(
-  { accountId, ...payload }: MessageMap["sw:ntfy_send"]["request"],
-  sender: chrome.runtime.MessageSender,
-) {
+export type NtfyPush = MessageMap["sw:ntfy_send"]["request"];
+export type NtfySource = ReturnType<typeof notificationSource>;
+
+export class NtfyRequestError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
+export async function sendNtfy(payload: NtfyPush, sender: chrome.runtime.MessageSender) {
+  return publishNtfy({ ...payload, message: formatNtfyMessage(payload.message) }, notificationSource(sender));
+}
+
+export async function publishNtfy({ accountId, ...payload }: NtfyPush, source: NtfySource) {
   if (!await supported()) throw new Error("ntfy notifications are available on desktop.");
   const response = await withHostedSession((account) => apiFetch<{ sent: true; id: string }>("/me/notifications/send", {
     method: "POST",
     bearer: account.accessToken,
     credentials: "omit",
     redirect: "error",
-    body: JSON.stringify({ ...payload, source: notificationSource(sender) }),
+    body: JSON.stringify({ ...payload, source }),
     signal: AbortSignal.timeout(8000),
   }), { accountId });
   if (!response.ok) {
     if (response.status === 409) channelCache = undefined;
-    throw new Error(response.error);
+    throw new NtfyRequestError(response.error, response.status);
   }
   return response.data;
 }
