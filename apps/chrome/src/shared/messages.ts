@@ -53,11 +53,8 @@ export type MessageMap = {
       title: string;
       message: string;
       priority?: typeof ntfyPriorities[number];
+      scheduledRunId?: string;
     };
-    response: { sent: true; id: string };
-  };
-  "sw:ntfy_notify": {
-    request: MessageMap["sw:ntfy_send"]["request"] & { scheduledRunId?: string; scheduledDocumentId?: string };
     response: { sent: true; id: string } | { queued: true; id: string };
   };
   "sw:scheduled_list": { request: void; response: import("./scheduledTasks").ScheduledTaskList };
@@ -78,11 +75,11 @@ export type MessageMap = {
   };
   "sw:scheduled_enabled": { request: { id: string; enabled: boolean }; response: void };
   "sw:scheduled_run_now": { request: { id: string; sourceConversationId?: string }; response: void };
-  "sw:scheduled_claim": { request: { id: string; documentId: string } | undefined; response: import("./scheduledTasks").ScheduledRun | null };
-  "sw:scheduled_bind_chat": { request: { id: string; conversationId: string; documentId?: string }; response: void };
+  "sw:scheduled_claim": { request: { id: string; documentId: string }; response: import("./scheduledTasks").ScheduledRun | null };
+  "sw:scheduled_bind_chat": { request: { id: string; conversationId: string }; response: void };
   "sw:scheduled_tab_ready": { request: void; response: void };
   "sw:scheduled_finish": {
-    request: { id: string; result: import("./scheduledTasks").ScheduledResult; documentId?: string; pageUrl?: string };
+    request: { id: string; result: import("./scheduledTasks").ScheduledResult; pageUrl?: string };
     response: void;
   };
   "cs:scheduled_ping": { request: { url: string }; response: { conversationId: string | null; documentId: string } | null };

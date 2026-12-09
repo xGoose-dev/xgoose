@@ -23,7 +23,6 @@ export const scheduledTaskFields = z.object({
   keepTabOpen: z.boolean().optional(),
   notifyOnCompletion: z.boolean().optional(),
   ntfyChannels: z.array(z.string().trim().min(1).max(64)).nullable().optional(),
-  ntfyChannel: z.string().trim().min(1).max(64).nullable().optional(),
   notifyWhen: z.string().trim().min(1).max(1000).nullable().optional(),
   trigger: conditionSchema.nullable().optional(),
   missedRunPolicy: z.enum(["skip", "run_on_reopen"]).optional(),
@@ -64,7 +63,6 @@ export type ScheduledResult = {
   text: string;
   condition?: "waiting" | "matched" | "unchanged";
   notificationDecision?: ScheduledNotificationDecision;
-  requestedNtfyChannelIds?: string[];
   notificationMessages?: string[];
   browserNotification?: { title: string; message: string };
 };

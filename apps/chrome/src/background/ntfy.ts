@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { formatNtfyMessage } from "@/shared/ntfyMarkdown";
 import { apiFetch, getAccount } from "@/shared/account";
 import type { MessageMap, NtfyAgentStatus } from "@/shared/messages";
 import type { ScheduledNtfyDestination } from "@/shared/scheduledTasks";
@@ -143,15 +142,11 @@ export function notificationSource(sender: chrome.runtime.MessageSender) {
   return { ...source, url: url.href, pageTitle };
 }
 
-export type NtfyPush = MessageMap["sw:ntfy_send"]["request"];
+export type NtfyPush = Omit<MessageMap["sw:ntfy_send"]["request"], "scheduledRunId">;
 export type NtfySource = ReturnType<typeof notificationSource>;
 
 export class NtfyRequestError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
-}
-
-export async function sendNtfy(payload: NtfyPush, sender: chrome.runtime.MessageSender) {
-  return publishNtfy({ ...payload, message: formatNtfyMessage(payload.message) }, notificationSource(sender));
 }
 
 export async function publishNtfy({ accountId, ...payload }: NtfyPush, source: NtfySource) {

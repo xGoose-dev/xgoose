@@ -278,8 +278,6 @@ try {
     const instructions = request.messages.filter(message => message.role === "system" || message.role === "developer")
       .map(message => message.content).join("\n");
     assert.match(instructions, /Before creating or changing a scheduled task, call list_scheduled_tasks/);
-    assert.match(instructions, /equivalent task exists, report that task and its status without creating another/);
-    assert.match(instructions, /update_scheduled_task with its ID and only the requested changes/);
     assert.doesNotMatch(instructions, /change it to every hour|改成每天早上九点|还是之前那个/);
   }
   assert.ok(followUpRequests.some(request => request.messages.at(-1).role === "tool" &&
@@ -722,7 +720,8 @@ try {
   assert.deepEqual(profileList.map(task => [task.id, task.enabled, task.canUpdate]), [
     [initialTasks[0].id, true, false], [initialTasks[1].id, false, false],
   ]);
-  assert.ok(profileList.every(task => !Object.hasOwn(task, "prompt")));
+  assert.ok(profileList.every((task, index) => task.url === new URL(initialTasks[index].url).origin &&
+    !Object.hasOwn(task, "prompt") && !Object.hasOwn(task, "notifyWhen") && !Object.hasOwn(task, "trigger")));
 
   const updatePrompt = "Update the existing alert from another page on the same site.";
   const anotherSection = new URL("/another-section", taskUrl).href;

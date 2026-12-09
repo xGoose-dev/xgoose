@@ -41,8 +41,7 @@ export function createScheduledTaskTools(sourceConversationId?: string, userText
         timezone: scheduledTimeZoneOverride(userText, input.timezone),
       });
       const receipt = taskReceipt(task);
-      const wantsDefault = input.ntfyChannels === undefined && input.ntfyChannel === undefined;
-      return wantsDefault && !receipt.ntfyChannels.length
+      return input.ntfyChannels === undefined && !receipt.ntfyChannels.length
         ? { ...receipt, ntfySetup: "Enable ntfy in xgoose settings, then choose a channel for this task." }
         : receipt;
     },

@@ -36,7 +36,10 @@ const RUN_LIMIT_MS = 10 * 60_000;
 const NAVIGATION_RETRY_MS = 15_000;
 const NTFY_RETRY_MS = 15_000;
 
-type ActiveRun = { id: string; taskId: string; startedAt?: number; deadline: number; method?: "chat" | "temporary_tab"; trigger?: "cron" | "manual" };
+type ActiveRun = {
+  id: string; taskId: string; startedAt?: number; deadline: number;
+  method?: "chat" | "temporary_tab"; trigger?: "cron" | "manual"; requestedNtfyChannelIds?: string[];
+};
 type RunTab = {
   runId: string; tabId: number; claimed?: boolean; navigationAt?: number; mode?: "chat";
   chatUrl?: string; documentId?: string; browserDocumentId?: string; restoreAutoDiscardable?: boolean;
@@ -201,7 +204,8 @@ export async function listAgentScheduledTasks(conversationId: string | undefined
   return tasks.map(task => {
     const canUpdate = agentCanManage(task, sender.url, conversationId);
     return {
-      id: task.id, title: task.title, url: task.url, cron: task.cron, timezone: task.timezone,
+      id: task.id, title: task.title, url: canUpdate ? task.url : new URL(task.url).origin,
+      cron: task.cron, timezone: task.timezone,
       enabled: task.enabled, ntfyChannels: taskNtfyDestinations(task).map(channel => channel.channelName),
       canUpdate, ...(canUpdate ? {
         prompt: task.prompt.slice(0, 240), notifyWhen: task.notifyWhen,
@@ -252,9 +256,7 @@ export function saveScheduledTask(
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
       throw new Error("Use a website URL starting with https:// or http://.");
     }
-    const requested = patch ?? input;
-    const channelNames = "ntfyChannels" in requested ? requested.ntfyChannels
-      : "ntfyChannel" in requested && requested.ntfyChannel !== undefined ? (requested.ntfyChannel ? [requested.ntfyChannel] : []) : undefined;
+    const channelNames = patch ? patch.ntfyChannels : fields.ntfyChannels;
     const trigger = fields.trigger === undefined ? existing?.trigger : fields.trigger;
     const notifyWhen = fields.notifyWhen === undefined ? existing?.notifyWhen : fields.notifyWhen;
     if (trigger?.expression && !trigger.code) compileScheduledCondition(trigger.expression);
@@ -278,7 +280,6 @@ export function saveScheduledTask(
       resolvedUrl: existing?.url === url.href ? existing.resolvedUrl : undefined,
       ntfyDestinations,
       ntfyChannels: ntfyDestinations.map(channel => channel.channelName),
-      ntfyChannel: undefined,
       notifyWhen,
       trigger,
       lastConditionMatched: sameTrigger ? existing?.lastConditionMatched : undefined,
@@ -392,30 +393,31 @@ export function runScheduledTaskNow(
   });
 }
 
-export function claimScheduledRun(sender: chrome.runtime.MessageSender, chat?: { id: string; documentId: string }): Promise<ScheduledRun | null> {
+export function claimScheduledRun(
+  sender: chrome.runtime.MessageSender, { id, documentId }: MessageMap["sw:scheduled_claim"]["request"],
+): Promise<ScheduledRun | null> {
   return serialized(async () => {
-    if (sender.frameId !== 0 || sender.tab?.id === undefined || sender.tab.incognito || !await scheduledTasksEnabled()) return null;
+    if (sender.frameId !== 0 || sender.tab?.id === undefined || !sender.documentId || sender.tab.incognito || !await scheduledTasksEnabled()) return null;
     const state = await loadState();
-    const run = state.runs.find(run => run.id === chat?.id);
+    const run = state.runs.find(run => run.id === id);
     if (!run || run.deadline <= Date.now()) return null;
     const tab = await getRunTab(run.id);
     const task = state.tasks.find(task => task.id === run.taskId && (task.enabled || run.trigger === "manual"));
-    if (!tab || tab.tabId !== sender.tab.id || tab.claimed || !task) return null;
+    if (!tab?.chatUrl || tab.tabId !== sender.tab.id || tab.claimed || !task) return null;
     // The sender URL can still be the original document URL after a history update.
     const pageUrl = (await chrome.tabs.get(tab.tabId)).url;
-    if (tab.mode === "chat" && (chat?.id !== run.id || !tab.chatUrl || !matchesTaskPage(tab.chatUrl, pageUrl))) return null;
-    if (tab.mode !== "chat" && chat !== undefined) return null;
+    if (!matchesTaskPage(tab.chatUrl, pageUrl)) return null;
     if (!sameSite(task.url, sender.url) || !sameSite(task.url, pageUrl)) {
       await settle(state, run, { status: "failed", text: "The page redirected to a different website." });
       nudgeScheduler();
       return null;
     }
-    await saveRunTab({ ...tab, claimed: true, documentId: chat?.documentId, browserDocumentId: sender.documentId });
+    await saveRunTab({ ...tab, claimed: true, documentId, browserDocumentId: sender.documentId });
     task.resolvedUrl = matchesTaskPage(task.url, pageUrl) ? undefined : pageUrl;
     audit(state, task, { action: "claimed", runId: run.id, method: run.method, durationMs: Math.max(0, Date.now() - (run.startedAt ?? run.deadline - RUN_LIMIT_MS)) });
     await saveState(state);
     return {
-      id: run.id, deadline: run.deadline, url: tab.chatUrl ?? task.url, title: task.title, prompt: task.prompt,
+      id: run.id, deadline: run.deadline, url: tab.chatUrl, title: task.title, prompt: task.prompt,
       trigger: task.trigger, lastConditionMatched: task.lastConditionMatched, conversationId: task.conversationId,
       notifyWhen: task.notifyWhen, notifyViaNtfy: taskNtfyDestinations(task).length > 0,
     };
@@ -429,20 +431,19 @@ export async function noteScheduledTabReady(sender: chrome.runtime.MessageSender
   if (Object.values(tabs).some(tab => tab.tabId === tabId) || await isKeptTaskTab(tabId)) nudgeScheduler();
 }
 
-function ownsScheduledDocument(tab: RunTab | undefined, sender: chrome.runtime.MessageSender, documentId?: string): boolean {
-  if (!tab?.claimed || tab.tabId !== sender.tab?.id || sender.frameId !== 0 ||
-      !tab.chatUrl || !sameSite(tab.chatUrl, sender.url)) return false;
-  if (tab.browserDocumentId) return tab.browserDocumentId === sender.documentId;
-  return tab.documentId && documentId ? tab.documentId === documentId : matchesTaskPage(tab.chatUrl, sender.url);
+function ownsScheduledDocument(tab: RunTab | undefined, sender: chrome.runtime.MessageSender): boolean {
+  return !!tab?.claimed && tab.tabId === sender.tab?.id && sender.frameId === 0 &&
+    !!sender.documentId && tab.browserDocumentId === sender.documentId &&
+    !!tab.chatUrl && sameSite(tab.chatUrl, sender.url);
 }
 
-export function bindScheduledConversation(id: string, conversationId: string, sender: chrome.runtime.MessageSender, documentId?: string) {
+export function bindScheduledConversation(id: string, conversationId: string, sender: chrome.runtime.MessageSender) {
   return serialized(async () => {
     if (sender.frameId !== 0 || sender.tab?.id === undefined) return;
     const state = await loadState();
     const slot = await getRunTab(id);
     const run = state.runs.find(run => run.id === id);
-    if (!run || !ownsScheduledDocument(slot, sender, documentId)) return;
+    if (!run || !ownsScheduledDocument(slot, sender)) return;
     const task = state.tasks.find(task => task.id === run.taskId);
     if (task && task.conversationId !== conversationId) {
       if (task.conversationId) audit(state, task, { action: "chat_rebound", runId: id, method: "chat" });
@@ -453,7 +454,7 @@ export function bindScheduledConversation(id: string, conversationId: string, se
 }
 
 export function finishScheduledRun(
-  { id: runId, result, documentId, pageUrl }: MessageMap["sw:scheduled_finish"]["request"],
+  { id: runId, result, pageUrl }: MessageMap["sw:scheduled_finish"]["request"],
   sender: chrome.runtime.MessageSender,
 ) {
   return serialized(async () => {
@@ -461,7 +462,7 @@ export function finishScheduledRun(
     const state = await loadState();
     const tab = await getRunTab(runId);
     const run = state.runs.find(run => run.id === runId);
-    if (!run || !ownsScheduledDocument(tab, sender, documentId)) return;
+    if (!run || !ownsScheduledDocument(tab, sender)) return;
     const task = state.tasks.find(task => task.id === run.taskId);
     const url = pageUrl ?? sender.url;
     if (task && result.status === "completed" && sameSite(task.url, url)) {
@@ -479,7 +480,7 @@ async function settle(state: State, run: ActiveRun, result?: ScheduledResult) {
     const condition = result?.condition;
     const triggered = !condition || condition === "matched";
     const decision = task.notifyWhen && result?.status === "completed"
-      ? result.notificationDecision ?? (result.requestedNtfyChannelIds?.length ? "send" : undefined)
+      ? result.notificationDecision ?? (run.requestedNtfyChannelIds?.length ? "send" : undefined)
       : undefined;
     const actionable = triggered && (!task.notifyWhen || decision === "send");
     if (task.notifyWhen && result && triggered) {
@@ -491,7 +492,7 @@ async function settle(state: State, run: ActiveRun, result?: ScheduledResult) {
       if (condition === "matched") task.lastConditionMatchAt = finishedAt;
       audit(state, task, { action: "condition", runId: run.id, outcome: condition });
     }
-    if (result && actionable) enqueueScheduledResult(state, task, run.id, result);
+    if (result && actionable) enqueueScheduledResult(state, task, run.id, result, run.requestedNtfyChannelIds);
     const hasDelivery = state.deliveries?.some(delivery => delivery.schedule?.runId === run.id);
     const receipts = state.audit?.filter(event => event.runId === run.id && event.action === "alert" && event.method === "ntfy") ?? [];
     const ntfyAlert = receipts.some(receipt => receipt.outcome === "unavailable") ? "unavailable"
@@ -564,12 +565,12 @@ function enqueueNtfy(deliveries: NtfyDelivery[], { message, ...push }: NtfyPush,
   return id;
 }
 
-function enqueueScheduledResult(state: State, task: ScheduledTask, runId: string, result: ScheduledResult) {
+function enqueueScheduledResult(state: State, task: ScheduledTask, runId: string, result: ScheduledResult, requestedChannels?: string[]) {
   const source = notificationSource({ url: task.url });
+  const title = result.status === "failed" ? `Failed: ${task.title}` : task.title;
+  const messages = (result.notificationMessages ?? [result.text]).filter(message => message.trim());
   for (const channel of taskNtfyDestinations(task)) {
-    if (result.requestedNtfyChannelIds?.includes(channel.channelId)) continue;
-    const title = result.status === "failed" ? `Failed: ${task.title}` : task.title;
-    const messages = (result.notificationMessages ?? [result.text]).filter(message => message.trim());
+    if (requestedChannels?.includes(channel.channelId)) continue;
     for (const [index, message] of messages.entries()) {
       const ordinal = messages.length > 1 ? ` (${index + 1} of ${messages.length})` : "";
       enqueueNtfy(state.deliveries ??= [], { ...channel, title, message }, source,
@@ -581,53 +582,53 @@ function enqueueScheduledResult(state: State, task: ScheduledTask, runId: string
 const ntfyStatus = (error: unknown) => error instanceof NtfyRequestError ? error.status : 0;
 const retryNtfy = (status: number) => status === 0 || status === 409 || status === 429 || status >= 500;
 
-export async function sendAgentNtfyNotification(
-  { scheduledRunId, scheduledDocumentId, ...push }: MessageMap["sw:ntfy_notify"]["request"], sender: chrome.runtime.MessageSender,
-): Promise<MessageMap["sw:ntfy_notify"]["response"]> {
+export async function sendNtfyNotification(
+  { scheduledRunId, ...push }: MessageMap["sw:ntfy_send"]["request"], sender: chrome.runtime.MessageSender,
+): Promise<MessageMap["sw:ntfy_send"]["response"]> {
+  const source = notificationSource(sender);
+  const message = formatNtfyMessage(push.message);
+  if (isSettingsPage(sender)) return publishNtfy({ ...push, message }, source);
+
   const schedule = scheduledRunId ? await serialized(async () => {
     const state = await loadState();
     const run = state.runs.find(run => run.id === scheduledRunId);
     const tab = run && await getRunTab(run.id);
     const task = state.tasks.find(task => task.id === run?.taskId);
-    if (!run || !task || !ownsScheduledDocument(tab, sender, scheduledDocumentId)) {
+    if (!run || !task || !ownsScheduledDocument(tab, sender)) {
       throw new Error("The scheduled task is no longer running on this page.");
     }
     return { taskId: task.id, runId: run.id, title: task.title };
   }) : undefined;
-  const source = notificationSource(sender);
-  const message = formatNtfyMessage(push.message);
+  let receipt: Awaited<ReturnType<typeof publishNtfy>> | undefined;
   let retryReason: string | undefined;
   if (new TextEncoder().encode(message).length <= NTFY_MESSAGE_MAX_BYTES) {
-    const receipt = await publishNtfy({ ...push, message }, source).catch(error => {
+    receipt = await publishNtfy({ ...push, message }, source).catch(error => {
       const status = ntfyStatus(error);
       if (!retryNtfy(status) && status !== 413) throw error;
       if (status !== 413) retryReason = failureReason(error);
       return undefined;
     });
-    if (receipt) {
-      if (schedule) await serialized(async () => {
-        const state = await loadState();
-        state.audit = appendScheduledAudit(state.audit, {
-          ...schedule, action: "alert", method: "ntfy", outcome: "sent", channelName: push.channelName,
-        });
-        await saveState(state);
-      });
-      return receipt;
-    }
   }
-  const id = await serialized(async () => {
+  if (receipt && !schedule) return receipt;
+
+  const delivery = await serialized(async () => {
     const state = await loadState();
-    const id = enqueueNtfy(state.deliveries ??= [], push, source, schedule, retryReason ? NTFY_RETRY_MS : 0);
-    if (schedule && retryReason) {
+    const id = receipt?.id ?? enqueueNtfy(state.deliveries ??= [], push, source, schedule, retryReason ? NTFY_RETRY_MS : 0);
+    const run = state.runs.find(run => run.id === schedule?.runId);
+    if (run && !run.requestedNtfyChannelIds?.includes(push.channelId)) {
+      (run.requestedNtfyChannelIds ??= []).push(push.channelId);
+    }
+    if (schedule && (receipt || retryReason)) {
       state.audit = appendScheduledAudit(state.audit, {
-        ...schedule, action: "alert", method: "ntfy", outcome: "retrying", channelName: push.channelName, reason: retryReason,
+        ...schedule, action: "alert", method: "ntfy", outcome: receipt ? "sent" : "retrying",
+        channelName: push.channelName, reason: retryReason,
       });
     }
     await saveState(state);
-    return id;
+    return receipt ?? { queued: true as const, id };
   });
-  nudgeNtfyDelivery();
-  return { queued: true, id };
+  if ("queued" in delivery) nudgeNtfyDelivery();
+  return delivery;
 }
 
 let delivering = false;

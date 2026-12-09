@@ -5,10 +5,8 @@ import { ntfyPriorities, send, type NtfyAgentStatus } from "@/shared/messages";
 import { NTFY_MARKDOWN_GUIDANCE } from "@/shared/ntfyMarkdown";
 
 export function createNtfyTool({ accountId, channels }: NtfyAgentStatus, opts: {
-  onAccepted?: (channelId: string) => void;
   isSkipped?: () => boolean;
   scheduledRunId?: string;
-  scheduledDocumentId?: string;
 }) {
   const channelIds = new Map(channels.map(({ id, name }) => [name, id]));
   const [first, ...rest] = channelIds.keys();
@@ -27,10 +25,7 @@ export function createNtfyTool({ accountId, channels }: NtfyAgentStatus, opts: {
     execute: async ({ channel, ...message }) => {
       if (opts.isSkipped?.()) return { skipped: true };
       const channelId = channelIds.get(channel)!;
-      const receipt = await send("sw:ntfy_notify", { accountId, channelId, channelName: channel, ...message,
-        scheduledRunId: opts.scheduledRunId, scheduledDocumentId: opts.scheduledDocumentId });
-      opts.onAccepted?.(channelId);
-      return receipt;
+      return send("sw:ntfy_send", { accountId, channelId, channelName: channel, ...message, scheduledRunId: opts.scheduledRunId });
     },
   })];
 }
