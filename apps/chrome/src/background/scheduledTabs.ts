@@ -24,6 +24,7 @@ export async function scheduledTabLocation(preferredWindowId: number): Promise<S
 
 export async function groupScheduledTab(tabId: number): Promise<void> {
   const tab = await chrome.tabs.get(tabId);
+  if (tab.pinned) return;
   const { windowId, groupId } = await scheduledTabLocation(tab.windowId);
   if (groupId !== undefined) {
     if (tab.groupId === groupId) return;
@@ -55,8 +56,10 @@ function eligible(tab: chrome.tabs.Tab): tab is chrome.tabs.Tab & { id: number; 
 
 export async function findTaskChat(task: TaskPage, groupId?: number, creatorTabId?: number): Promise<ReadyTab | undefined> {
   const kept = (await keptTabs())[task.id];
+  const canGroup = (tab: chrome.tabs.Tab) =>
+    !tab.pinned && (tab.id === creatorTabId || tab.groupId === groupId || tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE);
   const tabs = (await chrome.tabs.query({ windowType: "normal" })).filter(eligible).filter(tab =>
-    !tab.pinned && (tab.id === creatorTabId || tab.groupId === groupId || tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE) &&
+    (task.conversationId || canGroup(tab)) &&
     (matchesTaskPage(task.url, tab.url) || (task.resolvedUrl && matchesTaskPage(task.resolvedUrl, tab.url)) ||
     (tab.id === kept?.tabId && matchesTaskPage(kept.pageUrl ?? task.url, tab.url))),
   );
@@ -71,11 +74,10 @@ export async function findTaskChat(task: TaskPage, groupId?: number, creatorTabI
     }
     return { tab, chat };
   }));
-  const compatible = candidates.filter(candidate => candidate.chat &&
-    (!task.conversationId || candidate.chat.conversationId === task.conversationId || candidate.chat.conversationId === null));
   const existingChat = task.conversationId
-    ? compatible.filter(candidate => candidate.chat?.conversationId === task.conversationId) : [];
-  const available = existingChat.length ? existingChat : compatible;
+    ? candidates.filter(candidate => candidate.chat?.conversationId === task.conversationId) : [];
+  const available = existingChat.length ? existingChat : candidates.filter(({ tab, chat }) =>
+    canGroup(tab) && chat && (!task.conversationId || chat.conversationId === null));
   const ready = available.find(candidate => candidate.tab.id === creatorTabId)
     ?? available.find(candidate => candidate.tab.groupId === groupId)
     ?? available.find(candidate => candidate.tab.id === kept?.tabId)
@@ -133,8 +135,8 @@ export async function prepareTaskTab(task: TaskPage, location: ScheduledTabLocat
   const kept = entries[task.id];
   if (kept) {
     const retained = await chrome.tabs.get(kept.tabId).catch(() => undefined);
-    if (retained && !retained.pinned &&
-        (ready?.tabId === kept.tabId || !ready && (retained.discarded || retained.status === "loading" || retained.url === kept.stagingUrl))) {
+    if (retained && (ready?.tabId === kept.tabId ||
+        !ready && !retained.pinned && (retained.discarded || retained.status === "loading" || retained.url === kept.stagingUrl))) {
       if (!stagingUrl) await groupScheduledTab(kept.tabId);
       if (retained.discarded) await chrome.tabs.reload(kept.tabId);
       return { tabId: kept.tabId, opened: false };

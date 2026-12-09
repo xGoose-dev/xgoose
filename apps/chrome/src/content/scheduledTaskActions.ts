@@ -23,7 +23,7 @@ export function renderScheduledTaskActions(tasks: MessageMap["sw:scheduled_agent
     details.dataset.noI18n = "";
     details.textContent = task.title;
     const url = document.createElement("small");
-    url.textContent = task.url;
+    url.textContent = new URL(task.url).origin;
     details.append(url);
     row.append(details);
     if (task.canUpdate) {
@@ -31,7 +31,8 @@ export function renderScheduledTaskActions(tasks: MessageMap["sw:scheduled_agent
       const button = taskButton("Delete", task.title);
       const status = document.createElement("span");
       status.setAttribute("role", "status");
-      run.addEventListener("click", async () => {
+      run.addEventListener("click", async event => {
+        if (!event.isTrusted) return;
         run.disabled = true;
         status.textContent = "";
         try {
@@ -43,8 +44,8 @@ export function renderScheduledTaskActions(tasks: MessageMap["sw:scheduled_agent
           run.disabled = false;
         }
       });
-      button.addEventListener("click", async () => {
-        if (!window.confirm(`${translate("Delete this scheduled task?")}\n\n${task.title}`)) return;
+      button.addEventListener("click", async event => {
+        if (!event.isTrusted || !window.confirm(`${translate("Delete this scheduled task?")}\n\n${task.title}`)) return;
         button.disabled = true;
         try {
           await send("sw:scheduled_delete", { id: task.id, sourceConversationId });

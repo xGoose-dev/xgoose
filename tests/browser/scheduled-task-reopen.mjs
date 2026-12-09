@@ -81,8 +81,8 @@ try {
   await options.locator("#scheduledTasksEnabled").check();
   const section = options.locator("#section-scheduled-tasks");
   await expect(section).toBeVisible();
-  const due = new Date(Math.ceil((Date.now() + 12_000) / 60_000) * 60_000);
-  const cron = `${due.getUTCMinutes()} ${due.getUTCHours()} * * *`;
+  const scheduledAt = new Date(Math.ceil((Date.now() + 60_000) / 60_000) * 60_000);
+  const cron = `${scheduledAt.getUTCMinutes()} ${scheduledAt.getUTCHours()} * * *`;
 
   for (const [title, path, policy] of [
     ["Catch up once", "/article/reopen", "run_on_reopen"],
@@ -100,7 +100,7 @@ try {
   }
   const before = await state(options);
   assert.equal(before.tasks.length, 2);
-  assert.ok(before.tasks.every(task => task.nextRunAt === +due && !task.lastRun));
+  assert.ok(before.tasks.every(task => task.nextRunAt === +scheduledAt && !task.lastRun));
   assert.equal(before.tasks.find(task => task.title === "Skip while closed").missedRunPolicy, "skip");
   if (process.env.XGOOSE_SCHEDULED_REOPEN_SCREENSHOT) {
     const edit = section.locator("article").filter({ hasText: "Skip while closed" }).getByRole("button", { name: "Edit" });
@@ -110,11 +110,17 @@ try {
     await options.locator("#scheduledTaskForm").screenshot({ path: process.env.XGOOSE_SCHEDULED_REOPEN_SCREENSHOT });
   }
 
+  const due = Date.now() + 7_000;
+  await options.evaluate(async due => {
+    const key = "xgoose.scheduledTasks";
+    const stored = (await chrome.storage.local.get(key))[key];
+    for (const task of stored.tasks) task.nextRunAt = due;
+    await chrome.storage.local.set({ [key]: stored });
+  }, due);
   await context.close();
   context = undefined;
-  assert.ok(Date.now() < +due, "Browser must close before the cron time");
-  console.log(`Browser closed. Waiting for the cron time ${due.toISOString()}.`);
-  await setTimeout(+due - Date.now() + 600);
+  assert.ok(Date.now() < due, "Browser must close before the task is due");
+  await setTimeout(due - Date.now() + 600);
   assert.deepEqual(visits, []);
   assert.equal(modelRequests.length, 0);
 

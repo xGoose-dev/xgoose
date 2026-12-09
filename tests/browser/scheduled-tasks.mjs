@@ -331,6 +331,7 @@ try {
     await chrome.storage.local.set({ "xgoose.notifications.enabled": true });
     scheduleFixture.pauseTaskRead = true;
   });
+  await worker.evaluate(id => chrome.tabs.update(id, { pinned: true }), creatorTab);
   const beforeRunNow = (await savedTasks())[0];
   await scheduled.getByRole("button", { name: "Run now", exact: true }).click();
   await expect.poll(() => worker.evaluate(() => typeof scheduleFixture.resumeTaskRead)).toBe("function");
@@ -346,6 +347,8 @@ try {
   }), { timeout: 20_000 }).toBe("disabled");
   assert.equal((await savedTasks())[0].nextRunAt, beforeRunNow.nextRunAt);
   await expect(page.locator(".msg-ai").filter({ hasText: "Scheduled result from FIXTURE_SITE_RESULT." })).toHaveCount(2);
+  assert.equal(await worker.evaluate(async id => (await chrome.tabs.get(id)).pinned, creatorTab), true);
+  await worker.evaluate(id => chrome.tabs.update(id, { pinned: false }), creatorTab);
   const chats = await getChats();
   assert.deepEqual(chats.map(chat => chat.id), [originalChat]);
   assert.equal(chats[0].messages.filter(message => message.role === "user" && message.content === "Read the scheduled fixture webpage.").length, 2);
@@ -414,6 +417,7 @@ try {
   await options.getByLabel("Send browser completion notifications").check();
   await options.getByRole("button", { name: "Save task" }).click();
   await expect(scheduled).toContainText("https://schedule.fixture.test/redirect");
+  assert.equal((await currentRun()).chat, originalChat);
   await expect.poll(protectedTab).toBe(true);
   const recoveryWindow = await forceDue();
   await expect.poll(() => worker.evaluate(() => scheduleFixture.alerts.length), { timeout: 15_000 }).toBe(2);
@@ -721,7 +725,8 @@ try {
     [initialTasks[0].id, true, false], [initialTasks[1].id, false, false],
   ]);
   assert.ok(profileList.every((task, index) => task.url === new URL(initialTasks[index].url).origin &&
-    !Object.hasOwn(task, "prompt") && !Object.hasOwn(task, "notifyWhen") && !Object.hasOwn(task, "trigger")));
+    !Object.hasOwn(task, "prompt") && !Object.hasOwn(task, "notifyWhen") &&
+    !Object.hasOwn(task, "trigger") && !Object.hasOwn(task, "ntfyChannels")));
 
   const updatePrompt = "Update the existing alert from another page on the same site.";
   const anotherSection = new URL("/another-section", taskUrl).href;
@@ -769,7 +774,11 @@ try {
   const listPage = await sendFromFreshPage(anotherSection, "List the saved fixture schedules.", "Interactive fixture answered.");
   await listPage.locator(".steps-hdr").last().click();
   await listPage.locator('[data-tool-name="list_scheduled_tasks"] .tool-hdr').last().click();
-  await listPage.getByRole("button", { name: "Run now Direct JavaScript alert" }).click();
+  const runButton = listPage.getByRole("button", { name: "Run now Direct JavaScript alert" });
+  await runButton.evaluate(button => button.click());
+  await expect(runButton).toBeEnabled();
+  await expect(listPage.getByRole("status").filter({ hasText: "Manual run queued." })).toHaveCount(0);
+  await runButton.click();
   await expect(listPage.getByRole("status").filter({ hasText: "Manual run queued." })).toBeVisible();
   await expect.poll(async () => {
     const [task] = await savedTasks();
@@ -805,6 +814,24 @@ try {
   assert.deepEqual((await savedTasks()).map(task => task.ntfyChannels), [["Scheduled fixture"], []]);
   assert.deepEqual((await savedTasks()).map(task => task.timezone), ["Asia/Shanghai", localTimezone]);
   assert.equal(await worker.evaluate(() => scheduleFixture.channelCreations), 1);
+
+  const [retryTask] = await savedTasks();
+  const beforeAccountChange = await worker.evaluate(() => {
+    scheduleFixture.failuresRemaining = 1;
+    return scheduleFixture.ntfy.length;
+  });
+  await section.locator("article").filter({ hasText: retryTask.title }).getByRole("button", { name: "Run now", exact: true }).click();
+  await expect.poll(() => worker.evaluate(async taskId => {
+    const { audit } = (await chrome.storage.local.get("xgoose.scheduledTasks"))["xgoose.scheduledTasks"];
+    return audit.some(event => event.taskId === taskId && event.method === "ntfy" && event.outcome === "retrying");
+  }, retryTask.id)).toBe(true);
+  await worker.evaluate(async () => {
+    const key = "xgoose.account";
+    const account = (await chrome.storage.local.get(key))[key];
+    await chrome.storage.local.set({ [key]: { ...account, user: { ...account.user, id: "other-fixture-account" } } });
+  });
+  await expect.poll(async () => (await savedTasks())[0].lastRun?.ntfyAlert, { timeout: 60_000 }).toBe("unavailable");
+  assert.equal(await worker.evaluate(() => scheduleFixture.ntfy.length), beforeAccountChange);
 
   console.log("Scheduled tasks passed: list-before-save instructions, duplicate prevention, Agent updates and deletion, delete and run-now buttons, alarms, chat and tab recovery, audit and telemetry, in-extension ntfy setup, JS and Agent conditional delivery, and disable.");
 } finally {

@@ -21,6 +21,7 @@ import { compileScheduledCondition } from "@/shared/scheduledCondition";
 import { defaultScheduledNtfyDestinations, listNtfyChannels, NtfyRequestError, notificationSource, publishNtfy, type NtfyPush, type NtfySource } from "./ntfy";
 import { formatNtfyMessage, NTFY_MESSAGE_MAX_BYTES, splitNtfyMessage } from "@/shared/ntfyMarkdown";
 import type { MessageMap } from "@/shared/messages";
+import { getAccount } from "@/shared/account";
 import { failureReason } from "@/shared/analytics";
 import { appendScheduledAudit } from "./scheduledAudit";
 import {
@@ -206,8 +207,8 @@ export async function listAgentScheduledTasks(conversationId: string | undefined
     return {
       id: task.id, title: task.title, url: canUpdate ? task.url : new URL(task.url).origin,
       cron: task.cron, timezone: task.timezone,
-      enabled: task.enabled, ntfyChannels: taskNtfyDestinations(task).map(channel => channel.channelName),
-      canUpdate, ...(canUpdate ? {
+      enabled: task.enabled, canUpdate, ...(canUpdate ? {
+        ntfyChannels: taskNtfyDestinations(task).map(channel => channel.channelName),
         prompt: task.prompt.slice(0, 240), notifyWhen: task.notifyWhen,
         trigger: task.trigger && { ...task.trigger, code: task.trigger.code?.slice(0, 240) },
       } : {}),
@@ -273,7 +274,7 @@ export function saveScheduledTask(
     const task: ScheduledTask = {
       ...fields,
       url: url.href,
-      conversationId: existing?.url === url.href ? existing.conversationId :
+      conversationId: existing && sameSite(existing.url, url.href) ? existing.conversationId :
         !fromSettings && matchesTaskPage(url.href, sender.url) ? input.sourceConversationId : undefined,
       createdInConversationId: existing?.createdInConversationId ??
         (!fromSettings ? input.sourceConversationId : undefined),
@@ -610,6 +611,9 @@ export async function sendNtfyNotification(
     });
   }
   if (receipt && !schedule) return receipt;
+  if (!receipt && (await getAccount())?.user.id !== push.accountId) {
+    throw new Error("The ntfy account is no longer signed in.");
+  }
 
   const delivery = await serialized(async () => {
     const state = await loadState();
@@ -670,7 +674,7 @@ async function processNtfyDelivery(): Promise<boolean> {
       await chrome.alarms.create(DELIVERY_ALARM, { when: next.nextAttemptAt, periodInMinutes: 1 });
       return;
     }
-    // The alarm survives a service worker stop between publishing and recording the receipt.
+    // Rearm before publishing so an interrupted delivery can be retried.
     await chrome.alarms.create(DELIVERY_ALARM, { when: Date.now() + 60_000, periodInMinutes: 1 });
     return next;
   });
@@ -694,12 +698,13 @@ async function processNtfyDelivery(): Promise<boolean> {
     }, delivery.source);
   } catch (error) {
     const status = ntfyStatus(error);
-    if (status === 409) {
+    const sameAccount = (await getAccount())?.user.id === delivery.push.accountId;
+    if (sameAccount && status === 409) {
       const current = await listNtfyChannels().catch(() => undefined);
       const channel = current?.channels.find(channel => channel.id === delivery.push.channelId);
       if (current?.accountId === delivery.push.accountId && channel) delivery.push.channelName = channel.name;
     }
-    failure = { reason: failureReason(error), retry: retryNtfy(status) };
+    failure = { reason: sameAccount ? failureReason(error) : "account_changed", retry: sameAccount && retryNtfy(status) };
   }
 
   await serialized(async () => {
