@@ -24,6 +24,10 @@ try {
     const contains = chrome.permissions.contains.bind(chrome.permissions);
     globalThis.scheduleFixture = { alerts: [], requests: [], telemetry: [], ntfy: [], listener: null, ntfyEnabled: false, channel: null, channelCreations: 0, extraChannel: { id: "4882df33-2861-4bbb-9932-84d0aa82854e", name: "Second fixture channel" }, failuresRemaining: 0, failedPushes: 0 };
     const fixture = globalThis.scheduleFixture;
+    fixture.ntfyEnvelopes = [];
+    chrome.runtime.onMessage.addListener(message => {
+      if (message.kind === "sw:ntfy_send") fixture.ntfyEnvelopes.push(message);
+    });
     chrome.permissions.contains = opts => opts.permissions?.includes("notifications") ? Promise.resolve(true) : contains(opts);
     chrome.notifications = {
       create: async (id, options) => { fixture.alerts.push({ id, options }); return id; },
@@ -544,6 +548,9 @@ try {
     if (outcome === "no_decision") assert.equal(await worker.evaluate(() => scheduleFixture.ntfy.length), 2);
     if (rule === "ntfy") {
       assert.equal(await worker.evaluate(() => scheduleFixture.ntfy.at(-1)?.title), "Agent requested delivery");
+      const envelope = await worker.evaluate(() => scheduleFixture.ntfyEnvelopes.at(-1));
+      assert.equal(envelope.scheduledRunId, (await currentRun()).run.id);
+      assert.equal(Object.hasOwn(envelope.payload, "scheduledRunId"), false);
       assert.ok(await worker.evaluate(() => scheduleFixture.requests.some(request =>
         request.messages.at(-1)?.role === "tool" && request.messages.at(-1).content.includes('"sent":true') &&
         request.messages.at(-1).content.includes("fixture-receipt") &&

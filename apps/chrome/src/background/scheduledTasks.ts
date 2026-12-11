@@ -584,7 +584,7 @@ const ntfyStatus = (error: unknown) => error instanceof NtfyRequestError ? error
 const retryNtfy = (status: number) => status === 0 || status === 409 || status === 429 || status >= 500;
 
 export async function sendNtfyNotification(
-  { scheduledRunId, ...push }: MessageMap["sw:ntfy_send"]["request"], sender: chrome.runtime.MessageSender,
+  push: NtfyPush, sender: chrome.runtime.MessageSender, scheduledRunId?: string,
 ): Promise<MessageMap["sw:ntfy_send"]["response"]> {
   const source = notificationSource(sender);
   const message = formatNtfyMessage(push.message);

@@ -25,7 +25,7 @@ export function createNtfyTool({ accountId, channels }: NtfyAgentStatus, opts: {
     execute: async ({ channel, ...message }) => {
       if (opts.isSkipped?.()) return { skipped: true };
       const channelId = channelIds.get(channel)!;
-      return send("sw:ntfy_send", { accountId, channelId, channelName: channel, ...message, scheduledRunId: opts.scheduledRunId });
+      return send("sw:ntfy_send", { accountId, channelId, channelName: channel, ...message }, opts.scheduledRunId);
     },
   })];
 }

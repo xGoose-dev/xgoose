@@ -90,7 +90,7 @@ registerRouter({
   "sw:ntfy_channels": listNtfyChannels,
   "sw:ntfy_settings": ntfySettings,
   "sw:ntfy_save_channel": saveNtfyChannel,
-  "sw:ntfy_send": sendNtfyNotification,
+  "sw:ntfy_send": (push, sender, { scheduledRunId }) => sendNtfyNotification(push, sender, scheduledRunId),
   "sw:scheduled_list": (_payload, sender) => listScheduledTasks(sender),
   "sw:scheduled_agent_list": ({ sourceConversationId }, sender) => listAgentScheduledTasks(sourceConversationId, sender),
   "sw:scheduled_flag": ({ enabled }, sender) => setScheduledTasksFlag(enabled, sender),

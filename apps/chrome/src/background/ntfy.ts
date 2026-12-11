@@ -143,7 +143,7 @@ export function notificationSource(sender: chrome.runtime.MessageSender) {
   return { ...source, url: url.href, pageTitle };
 }
 
-export type NtfyPush = Omit<MessageMap["sw:ntfy_send"]["request"], "scheduledRunId">;
+export type NtfyPush = MessageMap["sw:ntfy_send"]["request"];
 export type NtfySource = ReturnType<typeof notificationSource>;
 
 export class NtfyRequestError extends Error {

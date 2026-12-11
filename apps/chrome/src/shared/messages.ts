@@ -53,7 +53,6 @@ export type MessageMap = {
       title: string;
       message: string;
       priority?: typeof ntfyPriorities[number];
-      scheduledRunId?: string;
     };
     response: { sent: true; id: string } | { queued: true; id: string };
   };
@@ -355,13 +354,16 @@ export type MessageKey = keyof MessageMap;
 export type Envelope<K extends MessageKey = MessageKey> = {
   kind: K;
   payload: MessageMap[K]["request"];
+  // Run correlation is internal to the extension, outside the ntfy publish payload.
+  scheduledRunId?: K extends "sw:ntfy_send" ? string : never;
 };
 
 export async function send<K extends MessageKey>(
   kind: K,
   payload: MessageMap[K]["request"],
+  scheduledRunId?: Envelope<K>["scheduledRunId"],
 ): Promise<MessageMap[K]["response"]> {
-  const envelope = { kind, payload, ...(isSafari && documentNonce ? {documentNonce} : {}) };
+  const envelope = { kind, payload, ...(scheduledRunId && { scheduledRunId }), ...(isSafari && documentNonce ? {documentNonce} : {}) };
   const request = chrome.runtime.sendMessage(envelope);
   // These control/storage calls must settle before a chat can start or finish.
   // Leave long-running tools and provider streams on their own deadlines.
@@ -391,6 +393,7 @@ export async function sendToTab<K extends MessageKey>(
 export type Handler<K extends MessageKey> = (
   payload: MessageMap[K]["request"],
   sender: chrome.runtime.MessageSender,
+  envelope: Envelope<K>,
 ) => Promise<MessageMap[K]["response"]> | MessageMap[K]["response"];
 
 type AnyHandlerMap = { [K in MessageKey]?: Handler<K> };
@@ -409,7 +412,7 @@ export function registerRouter(handlers: AnyHandlerMap): void {
           if(denied.has(env.kind)) throw new Error("This Safari release supports packaged skills only.");
           await prepareHost();
         }
-        return handler(env.payload, sender);
+        return handler(env.payload, sender, env);
       })
       .then((value) => sendResponse(value))
       .catch((err) => sendResponse({ __error: err?.message ?? String(err) }));
