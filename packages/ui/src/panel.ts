@@ -123,6 +123,7 @@ export type CreatePanelOpts = {
   /** Safari keeps controls within the visible page when zoom or a keyboard changes it. */
   visualViewport?: boolean;
   editableSkills?: boolean;
+  renderToolOutput?: (name: string, output: unknown) => HTMLElement | undefined;
 };
 
 export type Panel = {
@@ -1268,16 +1269,21 @@ export function createPanel(opts: CreatePanelOpts = {}): Panel {
       }
     }
 
+    let customOutput: HTMLElement | undefined;
     if (error) {
       parts.push(`<div class="section">Error</div><pre>${esc(error)}</pre>`);
     } else if (output !== undefined) {
-      const raw = typeof output === "string" ? output : safeJson(output);
-      const trunc =
-        raw.length > 4000 ? raw.slice(0, 4000) + "\n…[truncated]" : raw;
-      parts.push(`<div class="section">Output</div><pre>${esc(trunc)}</pre>`);
+      parts.push('<div class="section">Output</div>');
+      customOutput = opts.renderToolOutput?.(name, output);
+      if (!customOutput) {
+        const raw = typeof output === "string" ? output : safeJson(output);
+        const trunc = raw.length > 4000 ? raw.slice(0, 4000) + "\n…[truncated]" : raw;
+        parts.push(`<pre>${esc(trunc)}</pre>`);
+      }
     }
 
     detail.innerHTML = parts.join("");
+    if (customOutput) detail.append(customOutput);
   }
 
   // ── activity groups ──

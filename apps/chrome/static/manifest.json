@@ -14,10 +14,12 @@
   },
   "permissions": [
     "storage",
+    "unlimitedStorage",
     "scripting",
     "userScripts",
     "activeTab",
     "tabs",
+    "tabGroups",
     "alarms"
   ],
   "optional_permissions": [

@@ -35,9 +35,15 @@ if(isSafari && documentNonce){
 export const ntfyPriorities = ["low", "normal", "high", "urgent"] as const;
 
 export type NtfyAgentChannel = { id: string; name: string };
-export type NtfyAgentStatus = { accountId?: string; channels: NtfyAgentChannel[] };
+export type NtfyAgentStatus = { accountId?: string; channels: NtfyAgentChannel[]; messageMaxBytes?: number };
+export type NtfyChannel = NtfyAgentChannel & { topic: string };
+export type NtfySettings =
+  | { available: boolean; enabled: false }
+  | { available: true; enabled: true; server: string; channels: NtfyChannel[] };
 
 export type MessageMap = {
+  "sw:ntfy_settings": { request: { accountId: string; enabled?: boolean }; response: NtfySettings };
+  "sw:ntfy_save_channel": { request: { accountId: string; name: string; channelId?: string }; response: NtfyChannel };
   "sw:ntfy_channels": { request: void; response: NtfyAgentStatus };
   "sw:ntfy_send": {
     request: {
@@ -48,8 +54,36 @@ export type MessageMap = {
       message: string;
       priority?: typeof ntfyPriorities[number];
     };
-    response: { sent: true; id: string };
+    response: { sent: true; id: string } | { queued: true; id: string };
   };
+  "sw:scheduled_list": { request: void; response: import("./scheduledTasks").ScheduledTaskList };
+  "sw:scheduled_agent_list": {
+    request: { sourceConversationId?: string };
+    response: (Pick<import("./scheduledTasks").ScheduledTask, "id" | "title" | "url" | "cron" | "timezone" | "enabled" | "ntfyChannels"> &
+      { canUpdate: boolean; prompt?: string; notifyWhen?: import("./scheduledTasks").ScheduledTask["notifyWhen"];
+        trigger?: import("./scheduledTasks").ScheduledTask["trigger"] })[];
+  };
+  "sw:scheduled_flag": { request: { enabled: boolean }; response: void };
+  "sw:scheduled_save": {
+    request: import("./scheduledTasks").ScheduledTaskSave;
+    response: import("./scheduledTasks").ScheduledTask;
+  };
+  "sw:scheduled_delete": {
+    request: { id: string; sourceConversationId?: string };
+    response: { id: string; deleted: false } | { id: string; deleted: true; title: string };
+  };
+  "sw:scheduled_enabled": { request: { id: string; enabled: boolean }; response: void };
+  "sw:scheduled_run_now": { request: { id: string; sourceConversationId?: string }; response: void };
+  "sw:scheduled_claim": { request: { id: string; documentId: string }; response: import("./scheduledTasks").ScheduledRun | null };
+  "sw:scheduled_bind_chat": { request: { id: string; conversationId: string }; response: void };
+  "sw:scheduled_tab_ready": { request: void; response: void };
+  "sw:scheduled_finish": {
+    request: { id: string; result: import("./scheduledTasks").ScheduledResult; pageUrl?: string };
+    response: void;
+  };
+  "cs:scheduled_ping": { request: { url: string }; response: { conversationId: string | null; documentId: string } | null };
+  "cs:scheduled_start": { request: { id: string; url: string }; response: boolean };
+  "cs:scheduled_cancel": { request: { id: string }; response: void };
   "sw:search_web": {request:{query:string;requestId:string;accountId:string};response:import("./search").SearchReply};
   "sw:search_abort": {request:{requestId:string};response:void};
   "sw:notification_status": {request:void;response:{supported:boolean;enabled:boolean}};
@@ -320,13 +354,16 @@ export type MessageKey = keyof MessageMap;
 export type Envelope<K extends MessageKey = MessageKey> = {
   kind: K;
   payload: MessageMap[K]["request"];
+  // Run correlation is internal to the extension, outside the ntfy publish payload.
+  scheduledRunId?: K extends "sw:ntfy_send" ? string : never;
 };
 
 export async function send<K extends MessageKey>(
   kind: K,
   payload: MessageMap[K]["request"],
+  scheduledRunId?: Envelope<K>["scheduledRunId"],
 ): Promise<MessageMap[K]["response"]> {
-  const envelope = { kind, payload, ...(isSafari && documentNonce ? {documentNonce} : {}) };
+  const envelope = { kind, payload, ...(scheduledRunId && { scheduledRunId }), ...(isSafari && documentNonce ? {documentNonce} : {}) };
   const request = chrome.runtime.sendMessage(envelope);
   // These control/storage calls must settle before a chat can start or finish.
   // Leave long-running tools and provider streams on their own deadlines.
@@ -356,6 +393,7 @@ export async function sendToTab<K extends MessageKey>(
 export type Handler<K extends MessageKey> = (
   payload: MessageMap[K]["request"],
   sender: chrome.runtime.MessageSender,
+  envelope: Envelope<K>,
 ) => Promise<MessageMap[K]["response"]> | MessageMap[K]["response"];
 
 type AnyHandlerMap = { [K in MessageKey]?: Handler<K> };
@@ -374,7 +412,7 @@ export function registerRouter(handlers: AnyHandlerMap): void {
           if(denied.has(env.kind)) throw new Error("This Safari release supports packaged skills only.");
           await prepareHost();
         }
-        return handler(env.payload, sender);
+        return handler(env.payload, sender, env);
       })
       .then((value) => sendResponse(value))
       .catch((err) => sendResponse({ __error: err?.message ?? String(err) }));

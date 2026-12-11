@@ -1,5 +1,7 @@
 import {bindDocumentAppearance} from "@/shared/appearance";
 import {mountServiceAccess} from "./serviceAccess";
+import { mountScheduledTasks } from "./scheduledTasks";
+import { mountNtfySettings } from "./ntfySettings";
 import {mountNotifications} from "./notifications";
 import {HOSTED_DEFAULT_CHOICE, resolveHostedModel, hostedModelLabel} from "@/shared/hostedModels";
 import {initializeLocale,saveLanguage,mountAnswerLanguage,translate,type LanguagePreference} from "@/shared/locale";
@@ -78,6 +80,8 @@ function $<T extends HTMLElement = HTMLElement>(sel: string): T {
   void mountAccountSection().catch(err => console.error("[xgoose] account init failed", err));
   mountSetup();
   mountSectionNav();
+  mountScheduledTasks();
+  void mountNtfySettings();
   void mountNotifications().catch(()=>{});
   const settings = await loadSettings();
   const connectionModeEl = $<HTMLSelectElement>("#connectionMode");
@@ -583,6 +587,7 @@ function $<T extends HTMLElement = HTMLElement>(sel: string): T {
       !confirm(translate("Reset all settings to defaults? Your API key will be cleared."))
     )
       return;
+    await send("sw:scheduled_flag", { enabled: false });
     await chrome.storage.local.remove("xgoose.notifications.enabled");
     await persistSettings({ ...DEFAULT_SETTINGS });
     location.reload();
