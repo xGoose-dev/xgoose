@@ -59,11 +59,18 @@ try {
             channels: (fixture.ntfyEnabled ? [channel, fixture.extraChannel] : []).filter(Boolean).map(({id, name}) => ({ id, name })) });
         }
         if (url.pathname === "/me/notifications/send") {
+          const payload = await request.json();
+          const publishFields = ["channelId", "channelName", "title", "message", "priority", "source"];
+          const formErrors = Object.keys(payload).some(key => !publishFields.includes(key)) ? ["Unrecognized field"] : [];
+          const fieldErrors = !payload.title?.trim() ? { title: ["Title is empty"] } : {};
+          if (formErrors.length || Object.keys(fieldErrors).length) {
+            return Response.json({ error: "bad_request", message: "invalid request body", detail: { formErrors, fieldErrors } }, { status: 400 });
+          }
           if (fixture.failuresRemaining > 0) {
             fixture.failuresRemaining--; fixture.failedPushes++;
             return Response.json({ error: "notification_failed", message: "Fixture ntfy outage" }, { status: 502 });
           }
-          fixture.ntfy.push(await request.json());
+          fixture.ntfy.push(payload);
           return Response.json({ sent: true, id: "fixture-receipt" });
         }
         return Response.json({ items: [], data: [] });
@@ -745,6 +752,16 @@ try {
   await channel.getByRole("button", { name: "Send a test notification" }).click();
   await expect(ntfySettings.getByRole("status")).toHaveText("Test notification sent.");
   await expect.poll(() => worker.evaluate(() => scheduleFixture.ntfy.length)).toBe(priorPushes + 1);
+  const channelId = await worker.evaluate(() => scheduleFixture.channel.id);
+  const { rejected, published } = await options.evaluate(async channelId => {
+    const payload = { accountId: "fixture-account", channelId, channelName: "Scheduled fixture", message: "再来一次" };
+    const send = extra => chrome.runtime.sendMessage({ kind: "sw:ntfy_send", payload: { ...payload, ...extra } });
+    const rejected = await send({ title: "" });
+    const published = await send({ title: "重试", scheduledDocumentId: "internal-preview-metadata" });
+    return { rejected, published };
+  }, channelId);
+  assert.equal(rejected.__error, "invalid request body (title)");
+  assert.deepEqual(published, { sent: true, id: "fixture-receipt" });
   await ntfyFlag.uncheck();
   await expect(channel).toHaveCount(0);
   assert.equal(await worker.evaluate(() => scheduleFixture.ntfyEnabled), false);

@@ -10,6 +10,7 @@ const ntfyChannelsSchema = z.object({
   messageMaxBytes: z.number().int().min(1000).optional(),
 });
 const channelSchema = z.object({ id: z.string().uuid(), name: z.string(), topic: z.string().uuid() });
+const validationDetail = z.object({ fieldErrors: z.record(z.string(), z.array(z.string())), formErrors: z.array(z.string()) });
 const settingsSchema = z.discriminatedUnion("enabled", [
   z.object({ available: z.boolean(), enabled: z.literal(false) }),
   z.object({
@@ -149,19 +150,28 @@ export class NtfyRequestError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 
-export async function publishNtfy({ accountId, ...payload }: NtfyPush, source: NtfySource) {
+export async function publishNtfy(
+  { accountId, channelId, channelName, title, message, priority }: NtfyPush,
+  source: NtfySource,
+) {
   if (!await supported()) throw new Error("ntfy notifications are available on desktop.");
   const response = await withHostedSession((account) => apiFetch<{ sent: true; id: string }>("/me/notifications/send", {
     method: "POST",
     bearer: account.accessToken,
     credentials: "omit",
     redirect: "error",
-    body: JSON.stringify({ ...payload, source }),
+    body: JSON.stringify({ channelId, channelName, title, message, priority, source }),
     signal: AbortSignal.timeout(8000),
   }), { accountId });
   if (!response.ok) {
     if (response.status === 409) channelCache = undefined;
-    throw new NtfyRequestError(response.error, response.status);
+    const detail = validationDetail.safeParse(response.detail);
+    const fields = detail.success ? [
+      ...Object.keys(detail.data.fieldErrors),
+      ...(detail.data.formErrors.length ? ["request format"] : []),
+    ] : [];
+    const summary = fields.length ? `${response.error} (${fields.join(", ")})` : response.error;
+    throw new NtfyRequestError(summary, response.status);
   }
   return response.data;
 }

@@ -14,7 +14,7 @@ export function createNtfyTool({ accountId, channels }: NtfyAgentStatus, opts: {
 
   return [defineTool({
     name: "send_ntfy_notification",
-    description: "Send a notification to a named ntfy channel. For a conditional run, call this after the condition is met. A sent result is confirmed by ntfy. A queued result means delivery is still pending.",
+    description: "Send through the user's configured xgoose ntfy channel. The channel name is a display label mapped to the user's private topic by this tool. For a conditional run, call this after the condition is met. A sent result is confirmed by ntfy. A queued result means delivery is still pending.",
     inputSchema: z.object({
       channel: z.enum([first, ...rest]),
       title: z.string().trim().min(1).max(80),
