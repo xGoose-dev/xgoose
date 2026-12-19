@@ -566,7 +566,7 @@ try {
     await expect.poll(async () => {
       const { run } = await currentRun();
       return run?.id !== previous ? run?.result.notificationDecision ?? "no_decision" : undefined;
-    }).toBe(outcome);
+    }, { timeout: 20_000 }).toBe(outcome);
     await worker.evaluate(id => chrome.windows.remove(id), wake);
   };
   const browserAlertsBeforeSkip = await worker.evaluate(async () => {

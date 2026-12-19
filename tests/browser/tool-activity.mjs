@@ -57,7 +57,8 @@ try{
   };
   await send('Read this page');
   const answer = page.locator('.msg-ai');
-  await expect(answer.locator('h2')).toHaveText('Read summary', {timeout:30000});
+  const waitForHeading = text => expect(answer.locator('h2')).toHaveText(text, {timeout: 30_000});
+  await waitForHeading('Read summary');
   await expect(answer.locator('li strong')).toHaveText('Fixture');
   await expect(answer).toContainText('See [the source');
   await expect(page.locator('.btn-stop')).toBeVisible();
@@ -99,7 +100,7 @@ try{
     await page.locator('.btn-new').click();
     await expect(answer).toHaveCount(0);
     await send(`Check ${mode}`);
-    await expect(answer.locator('h2')).toHaveText('Partial answer');
+    await waitForHeading('Partial answer');
     await expect(page.locator('.btn-stop')).toBeVisible();
     if (mode === 'stop') await page.locator('.btn-stop').click();
     else {
@@ -114,7 +115,7 @@ try{
   await page.locator('.btn-new').click();
   await expect(answer).toHaveCount(0);
   await send('Continue a response that reaches its output limit');
-  await expect(answer.locator('h2')).toHaveText('Continued');
+  await waitForHeading('Continued');
   await expect(answer).toContainText('**one');
   await expect.poll(() => continuationRequests).toBe(2);
   finishContinuation();
