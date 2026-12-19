@@ -163,7 +163,7 @@ export type Panel = {
     cb: (action: { label: string; prompt: string; js?: string }, trusted: boolean) => void,
   ): void;
   setApiKeyMissing(missing: boolean, openSettings: () => void): void;
-  clear(): void;
+  clear(keepAttachments?: boolean): void;
 
   addUserMessage(text: string, images?: ImageAttachment[]): HTMLElement;
   addAssistantBubble(): AssistantBubbleHandle;
@@ -1651,9 +1651,9 @@ export function createPanel(opts: CreatePanelOpts = {}): Panel {
       msgs.appendChild(wrap);
     },
 
-    clear() {
+    clear(keepAttachments = false) {
       closeShareSheet();
-      imageGeneration++;pendingImages=[];renderImages();imageError.hidden=true;
+      if (!keepAttachments) {imageGeneration++;pendingImages=[];renderImages();imageError.hidden=true;}
       msgs.innerHTML = "";
       statusEl.textContent = "";
       metricsEl.classList.remove("active");

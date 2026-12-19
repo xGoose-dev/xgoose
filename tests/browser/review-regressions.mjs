@@ -46,6 +46,7 @@ try {
       if(url.hostname==='review-provider.fixture.test'){
         const body=await req.json(),prompt=JSON.stringify(body.messages.filter(m=>m.role==='user').at(-1)?.content);
         reviewFixture.calls.push(prompt);
+        reviewFixture.lastUsers=body.messages.filter(m=>m.role==='user').map(m=>m.content);
         return new Promise((resolve,reject)=>{
           req.signal.addEventListener('abort',()=>reject(new DOMException('Stopped','AbortError')),{once:true});
           reviewFixture.pending.push(()=>{
@@ -81,6 +82,21 @@ try {
     assert.match(await lastPrompt(),new RegExp(`${action} D`),'cancelled C must never start, including after a conversation switch');
     await release(before+2);await page.locator('.btn-stop').waitFor({state:'hidden'});
   }
+
+  // Start both actions in a single event turn, before peer cleanup can complete.
+  const prior=await count();
+  await page.locator('#xgoose-root').evaluate(root=>{
+    const panel=root.shadowRoot;
+    panel.querySelector('.btn-new').click();
+    panel.querySelector('.in-text').value='Immediate first message';
+    panel.querySelector('.btn-send').click();
+  });
+  await called(prior+1);
+  const users=await sw.evaluate(()=>reviewFixture.lastUsers);
+  assert.equal(users.length,1);
+  assert.match(JSON.stringify(users[0]),/Immediate first message/);
+  await expect(page.locator('.msg-user')).toHaveText(['Immediate first message']);
+  await release(prior);await page.locator('.btn-stop').waitFor({state:'hidden'});
 
   // A frozen identity probe must not keep another tab's user turn waiting.
   const other=await open('other');
