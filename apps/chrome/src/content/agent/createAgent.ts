@@ -52,6 +52,7 @@ function getFetchImpl(): ReturnType<typeof createChromeProviderFetch> {
 export async function createAgent(opts: {
   settings: Settings;
   reminder?: string | null;
+  scriptsEnabled: boolean;
   notificationRunId?:string;
   notificationTabId?:number;
   peerTools?: XgooseBuiltTool[];
@@ -64,9 +65,10 @@ export async function createAgent(opts: {
     send("sw:notification_status", undefined).catch(() => ({ enabled: false })),
     searchAccountId ? withDeadline(send("sw:ntfy_channels", undefined), 1500, "ntfy channel lookup timed out").catch(() => undefined) : undefined,
   ]);
+  const dynamicJavaScript = hostCapabilities.dynamicJavaScript && opts.scriptsEnabled;
   const tools = [
     ...buildCoreTools({ memory: chromeMemoryPort, origin: chromeOriginPort }),
-    ...(isAgentPage() ? [] : buildLegacyTools()),
+    ...(isAgentPage() ? [] : buildLegacyTools().filter(tool => dynamicJavaScript || tool.name !== "js_exec")),
     ...(opts.peerTools ?? []),
     createSearchTool(searchAccountId),
     ...(ntfy ? createNtfyTool(ntfy) : []),
@@ -88,7 +90,7 @@ export async function createAgent(opts: {
     },
     tools,
     reminder: opts.reminder,
-    capabilities:hostCapabilities,
+    capabilities: {...hostCapabilities, dynamicJavaScript, agentPage: isAgentPage()},
     shouldYield: opts.shouldYield,
   });
 }

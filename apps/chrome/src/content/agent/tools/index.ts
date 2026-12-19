@@ -206,7 +206,7 @@ const searchSkillsTool = defineTool({
 const helpTool = defineTool({
   name: "help",
   description:
-    "CLI-style `help` for a skill or a single skill function. Pass `{ skill }` for a one-line summary of every function (name + summary + signature + ready-to-paste `js_exec` invocation snippet). Pass `{ skill, function }` for full input JSON Schema, output schema (if declared), invocation snippet, and verbatim examples for that function. Call this BEFORE using an unfamiliar skill function with `skill_call` — the JSON Schema is the only source of truth for the input shape (the runtime does not validate). Requires the skill to be ACTIVE on the current page; otherwise falls back to the static build-time summary stored in the registry.",
+    "CLI-style `help` for a skill or a single skill function. Pass `{ skill }` for a one-line summary of every function (name + summary + signature + ready-to-paste `js_exec` invocation snippet). Pass `{ skill, function }` for full input JSON Schema, output schema (if declared), invocation snippet, and verbatim examples for that function. Call this BEFORE using an unfamiliar skill function with `skill_call` — the JSON Schema is the only source of truth for the input shape. Requires the skill to be ACTIVE on the current page; otherwise falls back to the static build-time summary stored in the registry.",
   inputSchema: z.object({
     skill: z
       .string()
@@ -513,7 +513,7 @@ export function buildLegacyTools(): XgooseBuiltTool[] {
     const execute=tool.definition.execute;
     return {...tool,definition:{...tool.definition,execute:async(input:any,opts:any)=>{
       const status=await send("sw:user_scripts_status",undefined);
-      if(!status.enabled){window.dispatchEvent(new Event("xgoose:user-scripts-required"));throw new Error("Allow User Scripts is disabled. Stop retrying website tools; show the setup link and steps."+userScriptsReminder(chrome.runtime.id));}
+      if(!status.enabled){window.dispatchEvent(new Event("xgoose:user-scripts-required"));throw new Error("Allow User Scripts is disabled. Use read_page or a packaged skill_call for supported actions. Do not retry js_exec until enabled."+userScriptsReminder(chrome.runtime.id));}
       return execute(input,opts);
     }}};
   }), ...buildSkillTools()];

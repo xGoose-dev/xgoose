@@ -4,10 +4,10 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import assert from 'node:assert/strict';
-// Two page reads (the second fails), then an answer. Tool calls stay one collapsed
+// Three page reads (missing selector, then invalid CSS), then an answer. Tool calls stay one collapsed
 // line that does not advertise failures; the expanded list keeps the failed call
 // marked after the turn ends and after history replay.
-const calls=[{format:'text'},{format:'text',selector:'#missing'}];let turn=0;
+const calls=[{format:'text'},{format:'text',selector:'#missing'},{format:'text',selector:'main >> nth=0'}];let turn=0;
 let continueMarkdown, finishMarkdown, failMarkdown;
 let continuationRequests, finishContinuation;
 const server=createServer(async(req,res)=>{
@@ -40,7 +40,7 @@ const server=createServer(async(req,res)=>{
     }
     res.end(frame([{index:0,delta:{role:'assistant',...delta},finish_reason:null}])+frame([{index:0,delta:{},finish_reason:i<calls.length?'tool_calls':'stop'}])+frame([],{prompt_tokens:10,completion_tokens:5,total_tokens:15})+'data: [DONE]\n\n');return;
   }
-  res.setHeader('content-type','text/html');res.end('<!doctype html><title>Activity fixture</title><h1>Synthetic page</h1><p>Fixture text.</p>');
+  res.setHeader('content-type','text/html');res.end('<!doctype html><title>Activity fixture</title><main id="fixture"><h1>Synthetic page</h1><p>Fixture text.</p></main>');
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const base=`http://127.0.0.1:${server.address().port}`,profile=await mkdtemp(resolve(tmpdir(),'xgoose-activity-')),dist=resolve('apps/chrome/dist');
@@ -57,7 +57,7 @@ try{
   };
   await send('Read this page');
   const answer = page.locator('.msg-ai');
-  await expect(answer.locator('h2')).toHaveText('Read summary');
+  await expect(answer.locator('h2')).toHaveText('Read summary', {timeout:30000});
   await expect(answer.locator('li strong')).toHaveText('Fixture');
   await expect(answer).toContainText('See [the source');
   await expect(page.locator('.btn-stop')).toBeVisible();
@@ -71,18 +71,23 @@ try{
   const finalHtml = await answer.innerHTML();
   const check=async stage=>{
     await expect(page.locator('.steps')).toHaveCount(1);
-    assert.equal(await page.locator('.steps-label').innerText(),'2 actions',stage);
+    assert.equal(await page.locator('.steps-label').innerText(),'3 actions',stage);
     assert.doesNotMatch(await page.locator('.steps-hdr').innerText(),/fail|error/i,stage);
-    assert.deepEqual(await page.locator('.tool').evaluateAll(els=>els.map(el=>el.className)),['tool done','tool error'],stage);
+    assert.deepEqual(await page.locator('.tool').evaluateAll(els=>els.map(el=>el.className)),['tool done','tool error','tool error'],stage);
     await expect(page.locator('.steps-list')).toBeHidden();
-    assert.match(await page.locator('.tool.error .tool-sub').textContent(),/No element matched selector: #missing/,stage);
+    const errors=await page.locator('.tool.error .tool-sub').allTextContents();
+    assert.match(errors[0],/No element matched selector: #missing/,stage);
+    assert.match(errors[1],/main >> nth=0/,stage);
   };
   await check('after the turn');
-  // One line of activity is far shorter than the two cards it replaces.
+  // One line of activity is far shorter than the three cards it replaces.
   assert.ok((await page.locator('.steps').boundingBox()).height<40);
   await page.locator('.steps-hdr').click();await expect(page.locator('.steps-list')).toBeVisible();
   assert.equal(await page.locator('.steps-hdr').getAttribute('aria-expanded'),'true');
-  await page.locator('.tool.error .tool-hdr').click();await expect(page.locator('.tool.error .tool-detail')).toContainText('No element matched selector');
+  await page.locator('.tool.error .tool-hdr').first().click();
+  await expect(page.locator('.tool.error .tool-detail').first()).toContainText(/main, #fixture.*body/);
+  await page.locator('.tool.error .tool-hdr').last().click();
+  await expect(page.locator('.tool.error .tool-detail').last()).toContainText('standard CSS');
   await page.locator('.steps-hdr').click();
   // Saved conversations replay with the same grouping and failure state.
   await page.locator('.btn-new').click();await expect(page.locator('.steps')).toHaveCount(0);
@@ -125,7 +130,7 @@ try{
   await page.locator('.btn-new').click();
   await expect(answer).toHaveCount(0);
   await page.getByRole('button',{name:'History',exact:true}).click();
-  await page.locator('.history-item').first().click();
+  await page.locator('.history-item').filter({hasText:'Continue a response that reaches its output limit'}).click();
   await expect(answer.locator('strong')).toHaveText('one answer');
   await checkReasoning();
   assert.equal(await answer.innerHTML(), continuedHtml);

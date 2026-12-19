@@ -10,7 +10,7 @@ const server=createServer(async(req,res)=>{
  if(req.url==='/v1/chat/completions'){
   let raw='';for await(const chunk of req)raw+=chunk;requests.push(JSON.parse(raw));
   const first=turn++%2===0;
-  const delta=first?{tool_calls:[{index:0,id:`fixture-${turn}`,type:'function',function:{name:'js_exec',arguments:JSON.stringify({code:'return 42',purpose:'Read website',parallel_safe:true})}}]}:{content:turn===2?'Please enable Allow User Scripts for custom JavaScript actions.':'Permission is enabled. The website returned 42.'};
+  const delta=first?{tool_calls:[{index:0,id:`fixture-${turn}`,type:'function',function:turn===1?{name:'read_page',arguments:JSON.stringify({selector:'h1',format:'text'})}:{name:'js_exec',arguments:JSON.stringify({code:'return 42',purpose:'Read website',parallel_safe:true})}}]}:{content:turn===2?'Please enable Allow User Scripts for custom JavaScript actions.':'Permission is enabled. The website returned 42.'};
   const frame=(choices,usage)=>`data: ${JSON.stringify({id:`r${turn}`,object:'chat.completion.chunk',created:1,model:'luna',choices,...(usage?{usage}:{})})}\n\n`;
   res.writeHead(200,{'content-type':'text/event-stream'});
   res.write(frame([{index:0,delta:{role:'assistant',...delta},finish_reason:null}]));
@@ -37,10 +37,10 @@ try{
  finishPermissionReminder();
  await page.locator('.btn-share-image').waitFor({state:'visible'});
  assert.equal(await inlineGuide.count(),1);
- assert.equal(requests.length,2);assert.ok(JSON.stringify(requests[0].messages).includes('Allow User Scripts is currently OFF'));const second=JSON.stringify(requests[1].messages);assert.ok(second.includes('Allow User Scripts is disabled'));assert.ok(second.includes(`chrome://extensions/?id=${id}`));assert.ok(second.includes('Below Site access'));
+ assert.equal(requests.length,2);assert.ok(JSON.stringify(requests[0].messages).includes('Allow User Scripts is currently OFF'));const second=JSON.stringify(requests[1].messages);assert.ok(second.includes('Synthetic page'));assert.ok(!requests[0].tools.some(t=>t.function.name==='js_exec'));assert.ok(!second.includes('Use raw `js_exec`'));assert.ok(second.includes(`chrome://extensions/?id=${id}`));assert.ok(second.includes('Below Site access'));
  await page.screenshot({path:'artifacts/user-scripts-guide/chat-disabled.png'});await page.locator('.panel').screenshot({path:'artifacts/user-scripts-guide/chat-guide.png'});
  const opened=context.waitForEvent('page');await page.locator('[data-user-scripts-guide="inline"]').getByRole('link',{name:'Open extension settings',exact:true}).click();const details=await opened;await details.waitForURL(`chrome://extensions/?id=${id}`);await details.locator('#allow-user-scripts cr-toggle').click();await page.bringToFront();await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await page.locator('[data-user-scripts-guide="banner"]').waitFor({state:'hidden'});await page.locator('[data-user-scripts-guide="inline"]').waitFor({state:'hidden'});
  await settings.bringToFront();await settings.evaluate(()=>window.dispatchEvent(new Event('focus')));await settings.locator('#userScriptsAlert').waitFor({state:'hidden'});
- await page.bringToFront();await page.locator('.in-text').fill('Try again');await page.locator('.btn-send').click();await page.waitForFunction(()=>document.querySelector('#xgoose-root')?.shadowRoot?.textContent?.includes('The website returned 42.'));assert.equal(requests.length,4);assert.ok(JSON.stringify(requests[3].messages).includes('42'));
- console.log(JSON.stringify({passed:true,settingsAlert:true,inlineAiFallbackCard:true,dynamicExtensionLink:true,illustratedSop:true,preflightPermission:true,failFastTool:true,autoHide:true,recoversAfterEnable:true,mobile:true,syntheticOnly:true}));
+ await page.bringToFront();await page.locator('.in-text').fill('Try again');await page.locator('.btn-send').click();await page.waitForFunction(()=>document.querySelector('#xgoose-root')?.shadowRoot?.textContent?.includes('The website returned 42.'));assert.equal(requests.length,4);assert.ok(requests[2].tools.some(t=>t.function.name==='js_exec'));assert.ok(JSON.stringify(requests[3].messages).includes('42'));
+ console.log(JSON.stringify({passed:true,settingsAlert:true,inlineAiFallbackCard:true,dynamicExtensionLink:true,illustratedSop:true,preflightPermission:true,permissionAwareTools:true,autoHide:true,recoversAfterEnable:true,mobile:true,syntheticOnly:true}));
 }finally{await context.close();server.close();await rm(profile,{recursive:true,force:true});}
