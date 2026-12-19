@@ -32,6 +32,11 @@ try {
   await streamingMarkdown.close();
 
   const sw=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker'),id=sw.url().split('/')[2];
+  // Wait for the extension to answer before patching its background APIs.
+  const options=await context.newPage();
+  await options.goto(`chrome-extension://${id}/scheduled-run.html`);
+  await options.evaluate(() => chrome.runtime.sendMessage({kind: 'sw:notification_status'}));
+  await expect.poll(() => sw.evaluate(() => !!chrome.tabs?.sendMessage), {timeout: 20_000}).toBe(true);
   await sw.evaluate(async()=>{
     const original=fetch,send=chrome.tabs.sendMessage.bind(chrome.tabs);
     globalThis.reviewFixture={calls:[],pending:[],frozenTab:null};
@@ -41,6 +46,7 @@ try {
       if(url.hostname==='review-provider.fixture.test'){
         const body=await req.json(),prompt=JSON.stringify(body.messages.filter(m=>m.role==='user').at(-1)?.content);
         reviewFixture.calls.push(prompt);
+        reviewFixture.lastUsers=body.messages.filter(m=>m.role==='user').map(m=>m.content);
         return new Promise((resolve,reject)=>{
           req.signal.addEventListener('abort',()=>reject(new DOMException('Stopped','AbortError')),{once:true});
           reviewFixture.pending.push(()=>{
@@ -55,7 +61,7 @@ try {
     await chrome.storage.local.set({'xgoose.settings':{provider:'openai-compat',model:'fixture',language:'en',thinking:false,analyticsEnabled:false,launcherVisibility:'always',apiKeys:{'openai-compat':'fixture'},baseUrls:{'openai-compat':'https://review-provider.fixture.test/v1'}}});
   });
   await context.route('https://review-page.fixture.test/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Queue fixture</title><p>Local fixture</p>'}));
-  const options=await context.newPage();await options.goto(`chrome-extension://${id}/options.html`);
+  await options.goto(`chrome-extension://${id}/options.html`);
   const open=async path=>{const page=await context.newPage();await page.goto(`https://review-page.fixture.test/${path}`);await page.locator('#xgoose-root').waitFor({state:'attached'});if(await page.locator('.toggle').isVisible())await page.locator('.toggle').click();return page;};
   const page=await open('queue');
   const send=async(page,text)=>{await page.locator('.in-text').fill(text);await page.locator('.btn-send').click();};
@@ -77,6 +83,39 @@ try {
     await release(before+2);await page.locator('.btn-stop').waitFor({state:'hidden'});
   }
 
+  // Start both actions in a single event turn, before peer cleanup can complete.
+  const prior=await count();
+  await page.locator('#xgoose-root').evaluate(root=>{
+    const panel=root.shadowRoot;
+    panel.querySelector('.btn-new').click();
+    panel.querySelector('.in-text').value='Immediate first message';
+    panel.querySelector('.btn-send').click();
+  });
+  await called(prior+1);
+  const users=await sw.evaluate(()=>reviewFixture.lastUsers);
+  assert.equal(users.length,1);
+  assert.match(JSON.stringify(users[0]),/Immediate first message/);
+  await expect(page.locator('.msg-user')).toHaveText(['Immediate first message']);
+  await release(prior);await page.locator('.btn-stop').waitFor({state:'hidden'});
+
+  // Delete the still-visible chat in another tab, then replay a late checkpoint.
+  const session=payload=>options.evaluate(payload=>chrome.runtime.sendMessage({kind:'sw:session',payload}),payload);
+  const deleted=(await session({op:'list'})).find(chat=>chat.title==='Immediate first message');
+  assert.ok(deleted);
+  await session({op:'delete',id:deleted.id});
+  const next=await count();
+  await send(page,'Fresh chat after deletion');await called(next+1);
+  await session({op:'save',value:deleted});
+  const nextUsers=await sw.evaluate(()=>reviewFixture.lastUsers);
+  assert.equal(nextUsers.length,1);
+  assert.match(JSON.stringify(nextUsers[0]),/Fresh chat after deletion/);
+  await expect(page.locator('.msg-user')).toHaveText(['Fresh chat after deletion']);
+  await release(next);await page.locator('.btn-stop').waitFor({state:'hidden'});
+  const history=await session({op:'list'});
+  assert.ok(!history.some(chat=>chat.id===deleted.id));
+  const fresh=history.find(chat=>chat.title==='Fresh chat after deletion');
+  assert.deepEqual(fresh?.messages.map(message=>message.role),['user','assistant']);
+
   // A frozen identity probe must not keep another tab's user turn waiting.
   const other=await open('other');
   const tabId=await options.evaluate(async()=> (await chrome.tabs.query({url:'https://review-page.fixture.test/queue'}))[0].id);
@@ -86,5 +125,5 @@ try {
   await called(before+1);assert.match(await lastPrompt(),/Healthy peer/);
   await release(before);await other.locator('.btn-stop').waitFor({state:'hidden'});
   await sw.evaluate(()=>{reviewFixture.frozenTab=null;});
-  console.log(JSON.stringify({passed:true,markdownNoExecution:true,stopDiscardsQueue:true,newDiscardsQueue:true,frozenTabIsolated:true}));
+  console.log(JSON.stringify({passed:true,markdownNoExecution:true,stopDiscardsQueue:true,newDiscardsQueue:true,deletedChatReplaced:true,frozenTabIsolated:true}));
 } finally {await context.close();await rm(profile,{recursive:true,force:true});}

@@ -1,5 +1,9 @@
-xgoose researches the current website with 59 packaged skills. Page reading and built-in skills work without optional User Scripts. BYOK chat does not require a xgoose account. Hosted AI and optional shared Exa search require an email-confirmed account; Exa public searches deduct their actual cost from the same account credit.
+xgoose researches the current website with 59 packaged skills. Page reading and built-in skills work without optional User Scripts. BYOK chat does not require a xgoose account. Hosted AI and optional shared Exa search require an email-confirmed account. Exa public searches deduct their actual cost from the same account credit.
 
-Version 0.5.23 adds opt-in ntfy alerts. Sign in, enable ntfy in account settings, and create a named channel. Subscribe using its UUID, then ask the agent to send an alert to that channel. Alerts can include the source page title, a link without query parameters or fragments, and delivery priority.
+Version 0.5.25 adds scheduled website tasks, disabled by default. In Settings, enable Scheduled tasks and add a task for a website. Enter a prompt, a five-field cron expression and a time zone. Use Run now to test it, then pause or delete it. Custom JavaScript conditions require Allow User Scripts.
+
+The optional tabGroups permission is requested when enabling scheduled tasks. Declining it leaves task tabs ungrouped. The unlimitedStorage permission lets Chrome retain local task results and pending notifications when large results exceed the default quota.
+
+For optional ntfy alerts, sign in, enable ntfy in Settings and create a named channel. Subscribe with the channel link and select it for a task. Alerts can include the source page title, a link without query parameters or fragments, and delivery priority.
 
 Hosted transcripts retain complete tool inputs/results and notification receipts for 90 days, with credential redaction and audited administrator access. BYOK transcripts stay local. Optional usage analytics excludes conversation content and credentials. Source and reproducible build instructions are public on GitHub. No production keys are included in the extension.

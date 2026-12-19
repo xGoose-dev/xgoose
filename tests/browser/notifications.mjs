@@ -8,6 +8,9 @@ const context=await chromium.launchPersistentContext(profile,{channel:'chromium'
 context.setDefaultTimeout(20000);
 try {
  const sw=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker'),id=sw.url().split('/')[2];
+ const options=await context.newPage();
+ await options.goto(`chrome-extension://${id}/scheduled-run.html`);
+ await options.evaluate(()=>chrome.runtime.sendMessage({kind:'sw:notification_status'}));
  await expect.poll(()=>sw.evaluate(()=>typeof setTimeout==='function'&&!!chrome.permissions),{timeout:20000}).toBe(true);
  await sw.evaluate(async()=>{
   if(!chrome.permissions)throw new Error("Worker bindings missing: "+JSON.stringify({keys:Object.keys(chrome),url:location.href}));
@@ -24,7 +27,7 @@ try {
   };
   await chrome.storage.local.set({'xgoose.settings':{provider:'openai-compat',apiKeys:{'openai-compat':'fixture'},model:'luna',language:'en',analyticsEnabled:false},'xgoose.account':{user:{id:'owner',email:'fixture@example.test',name:'Fixture',avatar_url:null,email_verified:true,is_admin:false},accessToken:'fixture',refreshToken:'fixture',accessTokenExpiresAt:'2100-01-01T00:00:00Z',lastSeenAt:0},'xgoose.transcript-consent:owner':{hosted:true,byok:false}});
  });
- const options=await context.newPage();await options.goto(`chrome-extension://${id}/options.html`);
+ await options.goto(`chrome-extension://${id}/options.html`);
  assert.equal(await options.locator('#notificationsEnabled').isChecked(),false);
  await options.evaluate(()=>{globalThis.permissionRequests=0;chrome.permissions.request=async()=>{permissionRequests++;return true;};});
  await options.locator('#notificationsEnabled').check();

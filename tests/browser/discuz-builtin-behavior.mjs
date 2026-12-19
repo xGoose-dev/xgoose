@@ -1,4 +1,4 @@
-import {chromium} from '@playwright/test';
+import {chromium,expect} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
@@ -26,7 +26,7 @@ try {
    assert.equal(result.posts[0].text,'Built-in body [image 1]');
    const image=await page.evaluate(()=>window.xgoose.skills.discuz.readPostImages({threadId:7,postId:90,images:[1]}));
    assert.equal(image.imageContext.images[0].url,'https://images.test/original.png?keep=yes');
-   assert.deepEqual(await page.locator('#xgoose-root .skill-chip').allTextContents(),['discuz']);
+   await expect(page.locator('#xgoose-root .skill-chip')).toHaveText(['discuz'],{timeout:15_000});
   }else{
    await page.waitForFunction(()=>document.querySelector('#xgoose-root')?.shadowRoot?.querySelector('.loading-status')?.classList.contains('active')===false);
    assert.equal(await page.evaluate(()=>typeof window.xgoose?.skills?.discuz),'undefined');

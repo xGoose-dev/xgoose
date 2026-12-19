@@ -1,4 +1,4 @@
-import {chromium} from '@playwright/test';
+import {chromium,expect} from '@playwright/test';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
@@ -30,7 +30,7 @@ try {
    assert.equal(result.thread.text,'Native body [image 1]');assert.equal(result.replies.posts[0].text,'Reply');
    const image=await page.evaluate(()=>window.xgoose.skills.acres.readImages({key:'thread:7',images:[1]}));
    assert.equal(image.imageContext.images[0].url,'https://images.test/original.png?keep=yes');
-   assert.deepEqual(await page.locator('#xgoose-root .skill-chip').allTextContents(),['acres']);
+   await expect(page.locator('#xgoose-root .skill-chip')).toHaveText(['acres'],{timeout:15_000});
   }else{
    await page.waitForFunction(()=>document.querySelector('#xgoose-root')?.shadowRoot?.querySelector('.loading-status')?.classList.contains('active')===false);
    assert.equal(await page.evaluate(()=>typeof window.xgoose?.skills?.acres),'undefined');
