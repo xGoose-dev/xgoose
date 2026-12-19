@@ -32,6 +32,11 @@ try {
   await streamingMarkdown.close();
 
   const sw=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker'),id=sw.url().split('/')[2];
+  // Wait for the extension to answer before patching its background APIs.
+  const options=await context.newPage();
+  await options.goto(`chrome-extension://${id}/scheduled-run.html`);
+  await options.evaluate(() => chrome.runtime.sendMessage({kind: 'sw:notification_status'}));
+  await expect.poll(() => sw.evaluate(() => !!chrome.tabs?.sendMessage), {timeout: 20_000}).toBe(true);
   await sw.evaluate(async()=>{
     const original=fetch,send=chrome.tabs.sendMessage.bind(chrome.tabs);
     globalThis.reviewFixture={calls:[],pending:[],frozenTab:null};
@@ -55,7 +60,7 @@ try {
     await chrome.storage.local.set({'xgoose.settings':{provider:'openai-compat',model:'fixture',language:'en',thinking:false,analyticsEnabled:false,launcherVisibility:'always',apiKeys:{'openai-compat':'fixture'},baseUrls:{'openai-compat':'https://review-provider.fixture.test/v1'}}});
   });
   await context.route('https://review-page.fixture.test/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Queue fixture</title><p>Local fixture</p>'}));
-  const options=await context.newPage();await options.goto(`chrome-extension://${id}/options.html`);
+  await options.goto(`chrome-extension://${id}/options.html`);
   const open=async path=>{const page=await context.newPage();await page.goto(`https://review-page.fixture.test/${path}`);await page.locator('#xgoose-root').waitFor({state:'attached'});if(await page.locator('.toggle').isVisible())await page.locator('.toggle').click();return page;};
   const page=await open('queue');
   const send=async(page,text)=>{await page.locator('.in-text').fill(text);await page.locator('.btn-send').click();};
