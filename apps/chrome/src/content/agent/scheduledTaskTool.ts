@@ -62,7 +62,7 @@ export function createScheduledTaskTools(sourceConversationId?: string, userText
     }),
     label: () => "Update scheduled task",
     execute: async ({ id, patch: { timezone, ...patch } }) => {
-      const override = scheduledTimeZoneOverride(userText, timezone);
+      const override = timezone && scheduledTimeZoneOverride(userText, timezone);
       return taskReceipt(await send("sw:scheduled_save", { id, patch: override ? { ...patch, timezone: override } : patch, sourceConversationId }));
     },
   });

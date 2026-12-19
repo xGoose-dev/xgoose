@@ -129,9 +129,8 @@ export async function reconcileKeptTaskTabs(tasks: TaskPage[], claimedTabs: Read
 }
 
 export async function prepareTaskTab(task: TaskPage, location: ScheduledTabLocation,
-  stagingUrl?: string, creatorTabId?: number): Promise<{ tabId: number; opened: boolean }> {
+  ready?: ReadyTab, stagingUrl?: string): Promise<{ tabId: number; opened: boolean }> {
   const entries = await keptTabs();
-  const ready = await findTaskChat(task, location.groupId, creatorTabId);
   const kept = entries[task.id];
   if (kept) {
     const retained = await chrome.tabs.get(kept.tabId).catch(() => undefined);

@@ -128,6 +128,7 @@ export async function mountNtfySettings() {
 
   function updateAccount(id?: string) {
     if (accountVersion && id === accountId) return;
+    const changed = accountVersion > 0;
     accountVersion++;
     accountId = id;
     settings = undefined;
@@ -135,6 +136,7 @@ export async function mountNtfySettings() {
     status.textContent = "";
     clearForm();
     render();
+    if (changed) document.dispatchEvent(new Event("xgoose-ntfy-settings-changed"));
     if (id) void load();
   }
 

@@ -18,9 +18,9 @@ function canonicalZone(zone: string): string | undefined {
 }
 
 export function scheduledTimeZoneOverride(userText: string | undefined, requested?: string): string | undefined {
-  if (!userText || !requested) return undefined;
+  if (!userText) return undefined;
   const zones = new Set<string>();
-  const text = userText.replace(/https?:\/\/\S+/giu, " ").replace(
+  const text = userText.replace(/https?:\/\/\S+/giu, " ").replace(/−/gu, "-").replace(
     /\b(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc)\/[\w+-]+(?:\/[\w+-]+)*\b/giu,
     reference => {
       const zone = canonicalZone(reference);
@@ -37,10 +37,10 @@ export function scheduledTimeZoneOverride(userText: string | undefined, requeste
   if (!zones.size && /(?:本地|当地|浏览器|系统)(?:的)?(?:时间|时区)|\b(?:local|browser(?:'s)?|system) time(?: zone)?\b/iu.test(text)) {
     return Intl.DateTimeFormat().resolvedOptions().timeZone;
   }
-  const candidate = canonicalZone(requested);
+  const candidate = requested && canonicalZone(requested);
   if (candidate && zones.has(candidate)) return candidate;
   if (zones.size === 1) return zones.values().next().value;
-  if (zones.size || !candidate || !requested.includes("/")) return undefined;
+  if (zones.size || !candidate || !requested?.includes("/")) return undefined;
 
   const cities = new Set([requested, candidate].map(zone => zone.split("/").at(-1)!.replace(/_/g, " ")));
   for (const city of cities) {

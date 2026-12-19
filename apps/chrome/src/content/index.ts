@@ -297,7 +297,7 @@ async function bootstrap(): Promise<void> {
   // in flight is parked here and drained automatically once the current
   // turn finishes. `agentLoopActive` covers the gap *between* turns in the
   // drain loop so concurrent submissions don't kick off a second loop.
-  type PendingPrompt={text:string;images:ImageAttachment[];fromUser?:true};
+  type PendingPrompt={text:string;images:ImageAttachment[];fromUser:boolean};
   const queuedMessages: PendingPrompt[] = [];
   const queueLabel=(item:PendingPrompt)=>item.text+(item.images.length?` [${item.images.length} image(s)]`:"");
   let agentLoopActive = false;
@@ -479,6 +479,7 @@ async function bootstrap(): Promise<void> {
   // Same handler under `pagehide` for iOS Safari, where `beforeunload`
   // sometimes doesn't fire on link clicks / BFCache transitions.
   window.addEventListener("pagehide", () => {
+    pendingScheduledTurn?.controller.abort(new Error("The task page was closed."));
     snapshotInFlightToMessages();
     persistCurrentConvo();
   });
@@ -694,7 +695,7 @@ async function bootstrap(): Promise<void> {
   //                          adding a user bubble so the UI stays clean).
   async function runAgentTurn(
     prompt: string,
-    opts: { hidden?: boolean; images?: ImageAttachment[]; peerMessage?: PeerMessage; fromUser?: true;
+    opts: { hidden?: boolean; images?: ImageAttachment[]; peerMessage?: PeerMessage; fromUser?: boolean;
       scheduled?: ScheduledChatTurn } = {},
   ): Promise<ScheduledResult | { status: "waiting" } | void> {
     if (running) return;
@@ -900,10 +901,12 @@ async function bootstrap(): Promise<void> {
       const bundle = await createAgent({
         settings, reminder, conversationId: currentConvoId ?? undefined,
         scheduledRunId: scheduled?.id,
-        deferBrowserNotification: scheduled?.notifyWhen ? input => { scheduled.browserNotification ??= input; } : undefined,
+        // A scheduled run has a single completion alert, even across peer turns.
+        deferBrowserNotification: scheduled ? input => { scheduled.browserNotification ??= input; } : undefined,
         onScheduledNotification: scheduled?.notifyWhen ? decision => { scheduled.notificationDecision = decision; } : undefined,
         isScheduledNotificationSkipped: scheduled ? () => scheduled.notificationDecision === "skip" : undefined,
-        allowScheduledTaskCreation: !opts.hidden || !!scheduled,
+        // The host page can dispatch synthetic events into the open panel.
+        allowScheduledTaskCreation: opts.fromUser || !!scheduled,
         scheduledTaskUserText: opts.fromUser ? prompt : undefined,
         notificationRunId: journalRunId, notificationTabId: peers.agent?.tabId ?? undefined,
         peerTools: peers.tools(), shouldYield: () => peers.waiting, onProviderResponse: async event => { await record(event); },
@@ -1279,16 +1282,16 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  panel.onSend((prompt,images) => {
-    void processQueue({ text: prompt, images: images ?? [], fromUser: true }).catch(error => {
+  panel.onSend((prompt, images, trusted) => {
+    void processQueue({ text: prompt, images, fromUser: trusted }).catch(error => {
       console.error("[xgoose] prompt queue failed", error);
       panel.addErrorMessage(`Error: ${describeTurnError(error)}`);
     });
   });
 
-  panel.onSkillActionRun(async (action) => {
+  panel.onSkillActionRun(async (action, trusted) => {
     if (!action.js || !await permissionGuide.check()) {
-      void processQueue({ text: action.prompt, images: [] });
+      void processQueue({ text: action.prompt, images: [], fromUser: trusted });
       return;
     }
     panel.addUserMessage(action.label);
@@ -1366,7 +1369,9 @@ async function bootstrap(): Promise<void> {
             const saved = await getConversation(chatId);
             if (currentConvoId === chatId && !saved && conversationEpoch === epoch) await peers.reset();
             signal.throwIfAborted();
-            if (conversationEpoch !== epoch) throw new Error("The task tab moved to a different page or chat.");
+            if (conversationEpoch !== epoch || !matchesTaskPage(run.url, location.href)) {
+              throw new Error("The task tab moved to a different page or chat.");
+            }
             if (currentConvoId === chatId && !saved) clearConversationState();
             if (!currentConvoId && saved?.origin === new URL(run.url).origin) {
               peerSessionId = saved.id;
@@ -1385,7 +1390,7 @@ async function bootstrap(): Promise<void> {
           peers.kick();
         }
       });
-      if (scheduled.browserNotification) result.browserNotification = scheduled.browserNotification;
+      if (result.status === "completed" && scheduled.browserNotification) result.browserNotification = scheduled.browserNotification;
       await send("sw:scheduled_finish", { id, result, pageUrl: location.href });
     } catch (error) {
       if (claimed) await send("sw:scheduled_finish", {

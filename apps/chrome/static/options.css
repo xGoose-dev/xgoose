@@ -508,6 +508,8 @@ textarea.mono { font-family: var(--mono); font-size: calc(13px * var(--s)); tab-
 .scheduled-task-list,
 .scheduled-task-form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 12px;
 }
 .scheduled-task-form,
@@ -523,8 +525,10 @@ textarea.mono { font-family: var(--mono); font-size: calc(13px * var(--s)); tab-
 .scheduled-task :is(h3, h4) {
   margin: 0 0 4px;
 }
-.scheduled-task .hint,
-.scheduled-task-result {
+.scheduled-task,
+.scheduled-task-form,
+#scheduledTasksStatus,
+#ntfyStatus {
   overflow-wrap: anywhere;
 }
 .scheduled-task-result {

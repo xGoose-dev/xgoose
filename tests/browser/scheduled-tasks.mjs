@@ -17,7 +17,11 @@ const alarmName = "xgoose:scheduled-tasks";
 try {
   const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
   const origin = worker.url().split("/").slice(0, 3).join("/");
-  await expect.poll(() => worker.evaluate(() => !!chrome.alarms)).toBe(true);
+  // Wait for an extension page before installing the fixture. The worker target
+  // can appear before Chromium has bound the extension APIs to its context.
+  const options = await context.newPage();
+  await options.goto(origin + "/scheduled-run.html");
+  await expect.poll(() => worker.evaluate(() => !!chrome.alarms), { timeout: 20_000 }).toBe(true);
   assert.equal(await worker.evaluate(() => chrome.permissions.contains({ permissions: ["unlimitedStorage"] })), true);
   await worker.evaluate(async ({ taskUrl }) => {
     const original = fetch;
@@ -113,7 +117,9 @@ try {
       const decision = userText.startsWith("Evaluate the fixture.")
         ? userText.match(/Notification condition: (send|skip|ntfy)$/)?.[1] : undefined;
       let gatedTool;
-      if (decision === "ntfy" && last.role === "user") {
+      if (last.role === "user" && userText.startsWith("Default Agent ntfy")) {
+        gatedTool = { name: "emit_notification", arguments: { title: "Explicit browser alert", message: "One alert per run." } };
+      } else if (decision === "ntfy" && last.role === "user") {
         gatedTool = { name: "send_ntfy_notification", arguments: { channel: "Scheduled fixture", title: "Agent requested delivery", message: "The condition matched." } };
       } else if (decision === "skip" && last.role === "tool" && previousCall === "set_scheduled_notification") {
         gatedTool = { name: "send_ntfy_notification", arguments: { channel: "Scheduled fixture", title: "Suppressed fixture", message: "Should be skipped." } };
@@ -182,7 +188,6 @@ try {
   });
   await context.route("https://other.fixture.test/**", route =>
     route.fulfill({ contentType: "text/html", body: "<title>Other website</title>" }));
-  const options = await context.newPage();
   await options.goto(origin + "/options.html");
   await options.evaluate(() => {
     chrome.permissions.request = async () => true;
@@ -215,6 +220,12 @@ try {
 
   await flag.check();
   await expect(controls).toBeVisible();
+  await prompt.fill("Check a page-generated message while scheduling is enabled.");
+  await page.locator(".btn-send").evaluate(button => button.click());
+  await expect(page.locator(".msg-ai")).toHaveCount(2);
+  await expect(page.locator(".btn-stop.active")).toHaveCount(0);
+  assert.ok(!(await worker.evaluate(() => scheduleFixture.requests.at(-1).tools)).some(tool =>
+    /^(schedule_task|list_scheduled_tasks|update_scheduled_task|delete_scheduled_task)$/.test(tool.function.name)));
   await options.getByRole("button", { name: "Add task" }).click();
   const taskNtfy = options.getByRole("checkbox", { name: "Send ntfy notifications" });
   await expect(taskNtfy).toBeChecked();
@@ -248,7 +259,7 @@ try {
   }, { url: taskUrl, creatorTab });
 
   await prompt.fill("Create a recurring fixture task.");
-  await page.locator(".btn-send").click();
+  await prompt.press("Enter");
   const scheduled = section.locator("article").filter({ hasText: "Agent fixture" });
   await expect(scheduled).toBeVisible().catch(async error => {
     console.error("Schedule creation fixture", await worker.evaluate(() => scheduleFixture.requests.slice(-5).map(({ messages }) => messages.slice(-3))));
@@ -414,11 +425,29 @@ try {
   page = alternate;
   await runAfterPageChange(4);
   assert.equal(context.pages().filter(tab => tab.url() === taskUrl).length, 1);
+  assert.equal(await protectedTab(), false, "A reused replacement tab stays protected between runs");
   await page.close();
   await runAfterPageChange(5);
   page = context.pages().find(tab => tab.url() === taskUrl);
   assert.ok(page, "Keep-tab task opened a replacement tab");
   assert.equal(await worker.evaluate(() => scheduleFixture.alerts.length), 1);
+
+  // Simulate a sleeping browser delivering the page result ahead of its overdue alarm.
+  await worker.evaluate(() => {
+    scheduleFixture.pauseTaskRead = true;
+    delete scheduleFixture.resumeTaskRead;
+  });
+  await scheduled.getByRole("button", { name: "Run now", exact: true }).click();
+  await expect.poll(() => worker.evaluate(() => typeof scheduleFixture.resumeTaskRead)).toBe("function");
+  await worker.evaluate(async () => {
+    const key = "xgoose.scheduledTasks";
+    const state = (await chrome.storage.local.get(key))[key];
+    state.runs[0].deadline = Date.now() - 1;
+    await chrome.storage.local.set({ [key]: state });
+    scheduleFixture.pauseTaskRead = false;
+    scheduleFixture.resumeTaskRead();
+  });
+  await expect.poll(async () => (await currentRun()).run.result).toMatchObject({ status: "failed", text: "The scheduled task timed out." });
   const requestCount = await worker.evaluate(() => scheduleFixture.requests.length);
 
   // Redirect a due task to a different origin and verify that no model call follows it.
@@ -474,6 +503,21 @@ try {
   await ntfySettings.getByRole("button", { name: "Save name" }).click();
   await expect(channel).toContainText("Scheduled fixture");
   await expect(channel.getByRole("link", { name: "Open subscription" })).toHaveAttribute("href", "https://ntfy.fixture.test/27ea08ef-c9b9-4dc3-a5e5-6a864f0c2df3");
+  // The task's old name is now in use by a different channel. Keep the original destination only.
+  await worker.evaluate(async () => {
+    const key = "xgoose.scheduledTasks";
+    const state = (await chrome.storage.local.get(key))[key];
+    const task = state.tasks[0];
+    task.ntfyChannels[0] = task.ntfyDestinations[0].channelName = scheduleFixture.extraChannel.name;
+    await chrome.storage.local.set({ [key]: state });
+  });
+  await expect(jsTask).toContainText("ntfy · Second fixture channel");
+  await jsTask.getByRole("button", { name: "Edit" }).click();
+  const channelSelect = options.locator("#scheduledTaskNtfyChannel");
+  await expect(channelSelect.locator("option")).toHaveCount(2);
+  assert.deepEqual(await channelSelect.evaluate(el => Array.from(el.selectedOptions, option => option.value)), ["Scheduled fixture"]);
+  await options.getByRole("button", { name: "Save task" }).click();
+  await expect(jsTask).toContainText("ntfy · Scheduled fixture");
   const [legacyTask] = await savedTasks();
   await options.evaluate(async id => {
     await chrome.runtime.sendMessage({ kind: "sw:scheduled_save", payload: { id, patch: {
@@ -840,21 +884,59 @@ try {
   assert.equal(await worker.evaluate(() => scheduleFixture.channelCreations), 1);
 
   const [retryTask] = await savedTasks();
-  const beforeAccountChange = await worker.evaluate(() => {
-    scheduleFixture.failuresRemaining = 1;
-    return scheduleFixture.ntfy.length;
-  });
-  await section.locator("article").filter({ hasText: retryTask.title }).getByRole("button", { name: "Run now", exact: true }).click();
-  await expect.poll(() => worker.evaluate(async taskId => {
-    const { audit } = (await chrome.storage.local.get("xgoose.scheduledTasks"))["xgoose.scheduledTasks"];
-    return audit.some(event => event.taskId === taskId && event.method === "ntfy" && event.outcome === "retrying");
-  }, retryTask.id)).toBe(true);
-  await worker.evaluate(async () => {
+  const beforeAccountChange = await worker.evaluate(() => scheduleFixture.ntfy.length);
+  const queuedTasks = () => worker.evaluate(async () =>
+    (await chrome.storage.local.get("xgoose.scheduledTasks"))["xgoose.scheduledTasks"].deliveries.map(item => item.schedule?.taskId));
+  const queueFailedPush = async () => {
+    await worker.evaluate(() => { scheduleFixture.failuresRemaining = 1; });
+    await section.locator("article").filter({ hasText: retryTask.title }).getByRole("button", { name: "Run now", exact: true }).click();
+    await expect.poll(() => worker.evaluate(async () => {
+      const { tasks, audit } = (await chrome.storage.local.get("xgoose.scheduledTasks"))["xgoose.scheduledTasks"];
+      const last = tasks[0].lastRun;
+      return last?.ntfyAlert === "pending" && audit.some(event => event.runId === last.id && event.outcome === "retrying");
+    })).toBe(true);
+    assert.deepEqual(await queuedTasks(), [retryTask.id]);
+  };
+
+  await queueFailedPush();
+  await expect.poll(async () => (await savedTasks())[0].lastRun?.alert).toBe("sent");
+  const browserRun = (await savedTasks())[0].lastRun;
+  const explicitAlerts = await worker.evaluate(() => scheduleFixture.alerts.filter(alert => alert.options.title === "Explicit browser alert"));
+  assert.deepEqual(explicitAlerts.map(alert => alert.id), [`xgoose-scheduled:${browserRun.id}`]);
+  await flag.uncheck();
+  await expect(controls).toBeHidden();
+  await expect.poll(queuedTasks).toEqual([]);
+  await flag.check();
+  await expect(controls).toBeVisible();
+
+  await queueFailedPush();
+  await ntfyFlag.uncheck();
+  await expect.poll(queuedTasks).toEqual([]);
+  await ntfyFlag.check();
+  await expect(channel).toContainText("Scheduled fixture");
+
+  await queueFailedPush();
+  await options.evaluate(id => chrome.runtime.sendMessage({ kind: "sw:scheduled_save", payload: { id, patch: {
+    ntfyChannels: null,
+  } } }), retryTask.id);
+  assert.deepEqual(await queuedTasks(), []);
+  await options.evaluate(id => chrome.runtime.sendMessage({ kind: "sw:scheduled_save", payload: { id, patch: {
+    ntfyChannels: ["Scheduled fixture"],
+  } } }), retryTask.id);
+
+  const changeAccount = id => worker.evaluate(async id => {
     const key = "xgoose.account";
     const account = (await chrome.storage.local.get(key))[key];
-    await chrome.storage.local.set({ [key]: { ...account, user: { ...account.user, id: "other-fixture-account" } } });
-  });
+    await chrome.storage.local.set({ [key]: { ...account, user: { ...account.user, id } } });
+  }, id);
+  await queueFailedPush();
+  await changeAccount("other-fixture-account");
   await expect.poll(async () => (await savedTasks())[0].lastRun?.ntfyAlert, { timeout: 60_000 }).toBe("unavailable");
+
+  await changeAccount("fixture-account");
+  await queueFailedPush();
+  await options.evaluate(id => chrome.runtime.sendMessage({ kind: "sw:scheduled_delete", payload: { id } }), retryTask.id);
+  assert.deepEqual(await queuedTasks(), []);
   assert.equal(await worker.evaluate(() => scheduleFixture.ntfy.length), beforeAccountChange);
 
   console.log("Scheduled tasks passed: list-before-save instructions, duplicate prevention, Agent updates and deletion, delete and run-now buttons, alarms, chat and tab recovery, audit and telemetry, in-extension ntfy setup, JS and Agent conditional delivery, and disable.");

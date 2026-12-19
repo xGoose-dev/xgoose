@@ -1,6 +1,6 @@
-import { listNtfyChannels, ntfySettings, saveNtfyChannel } from "./ntfy";
+import { listNtfyChannels, saveNtfyChannel } from "./ntfy";
 import {searchWeb,abortSearch} from "./search";
-import { sendNtfyNotification,
+import { sendNtfyNotification, manageNtfySettings,
   bindScheduledConversation, claimScheduledRun, noteScheduledTabReady, deleteScheduledTask, finishScheduledRun, installScheduledTaskEvents,
   listAgentScheduledTasks, listScheduledTasks, runScheduledTaskNow, saveScheduledTask, setScheduledTaskEnabled, setScheduledTasksFlag,
 } from "./scheduledTasks";
@@ -88,7 +88,7 @@ installNotificationEvents();
 installScheduledTaskEvents();
 registerRouter({
   "sw:ntfy_channels": listNtfyChannels,
-  "sw:ntfy_settings": ntfySettings,
+  "sw:ntfy_settings": manageNtfySettings,
   "sw:ntfy_save_channel": saveNtfyChannel,
   "sw:ntfy_send": (push, sender, { scheduledRunId }) => sendNtfyNotification(push, sender, scheduledRunId),
   "sw:scheduled_list": (_payload, sender) => listScheduledTasks(sender),

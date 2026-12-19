@@ -75,8 +75,11 @@ export function queuePeerTask(state: PeerState, taskId: string, requesterId: str
 export function claimPeerMessage(state: PeerState, id: string, deferTasks = false): PeerMessage | null {
   const agent = peer(state, id);
   if (agent.status === "running" || agent.status === "stopped" || agent.activeMessageId) return null;
+  // A scheduled continuation must only consume the peers it is waiting for.
+  // Leave other conversations queued until the scheduled turn has settled.
   const message = state.messages.find(item => item.to === id && item.state === "pending" &&
-    (!(agent.activeTaskId || deferTasks) || item.kind !== "task"));
+    (deferTasks ? item.kind !== "task" && agent.waitingOn?.includes(item.from)
+      : !agent.activeTaskId || item.kind !== "task"));
   if (!message) return null;
   message.state = "claimed"; agent.activeMessageId = message.id; agent.status = "running";
   if (message.kind === "message") (agent.replyToMessageIds ??= []).push(message.id);

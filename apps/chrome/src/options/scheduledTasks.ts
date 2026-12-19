@@ -21,8 +21,9 @@ export function mountScheduledTasks() {
   const ntfySelect = document.querySelector<HTMLSelectElement>("#scheduledTaskNtfyChannel")!;
   const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   let editing: string | undefined;
-  let editedExpression: string | undefined;
+  let editingExpression = false;
   let editedNtfyChannels: ScheduledNtfyDestination[] = [];
+  let channelChoices: ScheduledNtfyDestination[] = [];
   let refreshVersion = 0;
   let channelVersion = 0;
 
@@ -62,23 +63,39 @@ export function mountScheduledTasks() {
   }
   ntfyEnabled.addEventListener("change", updateNtfyChoice);
 
-  async function loadNtfyChannels(selected: string[], saved: ScheduledNtfyDestination[] = []) {
+  function selectedChannels() {
+    return Array.from(ntfySelect.selectedOptions, option => channelChoices[option.index]);
+  }
+
+  function sameChannel(a: ScheduledNtfyDestination, b: ScheduledNtfyDestination) {
+    return a.accountId === b.accountId && a.channelId === b.channelId;
+  }
+
+  async function loadNtfyChannels(selected: ScheduledNtfyDestination[]) {
     const version = ++channelVersion;
-    const render = (channels: Array<{ id: string; name: string }>) => {
-      const selectedIds = new Set(saved.filter(channel => selected.includes(channel.channelName)).map(channel => channel.channelId));
-      const options = channels.map(channel =>
-        new Option(channel.name, channel.name, false, selected.includes(channel.name) || selectedIds.has(channel.id)));
-      for (const name of selected) {
-        const destination = saved.find(channel => channel.channelName === name);
-        if (!channels.some(channel => channel.name === name || channel.id === destination?.channelId)) {
-          options.push(new Option(name, name, false, true));
-        }
-      }
-      ntfySelect.replaceChildren(...options);
-    };
-    render([]);
+    channelChoices = selected;
+    ntfySelect.replaceChildren(...selected.map(({ channelName }) => {
+      const option = new Option(channelName, channelName, false, true);
+      option.dataset.unavailable = "";
+      return option;
+    }));
     const result = await send("sw:ntfy_channels", undefined).catch(() => undefined);
-    if (version === channelVersion) render(result?.channels ?? []);
+    if (version !== channelVersion) return;
+    // Names can be reused after a rename, including by a different account.
+    const current = selectedChannels();
+    const accountId = result?.accountId;
+    const available = result && accountId ? result.channels.map(channel => ({
+      accountId, channelId: channel.id, channelName: channel.name,
+    })) : [];
+    const missing = current.filter(saved => !available.some(channel => sameChannel(channel, saved)));
+    channelChoices = [...available, ...missing];
+    ntfySelect.replaceChildren(...channelChoices.map(channel => {
+      const selected = current.some(saved => sameChannel(channel, saved));
+      const name = channel.channelName;
+      const option = new Option(missing.includes(channel) ? `${name} · ${translate("Unavailable")}` : name, name, false, selected);
+      if (missing.includes(channel)) option.dataset.unavailable = "";
+      return option;
+    }));
   }
 
   function edit(task?: ScheduledTask) {
@@ -87,14 +104,14 @@ export function mountScheduledTasks() {
     form.reset();
     control("taskType").value = task?.trigger ? "javascript" : "prompt";
     control("selector").value = task?.trigger?.selector ?? "";
-    editedExpression = task?.trigger?.code ? undefined : task?.trigger?.expression;
-    control("expression").value = task?.trigger?.code ?? editedExpression ?? "";
+    editingExpression = !!task?.trigger?.expression && !task.trigger.code;
+    control("expression").value = task?.trigger?.code ?? task?.trigger?.expression ?? "";
     control("action").value = task?.trigger?.action ?? "notify";
     control("notifyWhen").value = task?.notifyWhen ?? "";
     updateTaskType();
     ntfyEnabled.checked = !task || editedNtfyChannels.length > 0;
     updateNtfyChoice();
-    void loadNtfyChannels(editedNtfyChannels.map(channel => channel.channelName), editedNtfyChannels);
+    void loadNtfyChannels(editedNtfyChannels);
     control("taskTitle").value = task?.title ?? "";
     control("url").value = task?.url ?? "";
     control("cron").value = task?.cron ?? "";
@@ -141,7 +158,8 @@ export function mountScheduledTasks() {
       const { result, finishedAt, alert } = task.lastRun;
       const details = document.createElement("details");
       const outcome = translate(result.status === "failed" ? "Failed" : result.condition ? outcomes[result.condition] : "Completed");
-      const text = label("p", result.status === "failed" ? translate(result.text) : result.text, "scheduled-task-result");
+      const systemText = result.status === "failed" || result.condition === "waiting" || result.condition === "unchanged";
+      const text = label("p", systemText ? translate(result.text) : result.text, "scheduled-task-result");
       text.dataset.noI18n = "";
       details.append(label("summary", `${outcome} · ${formatTime(finishedAt)}`), text);
       if (alert === "unavailable") details.append(label("p", translate("The browser alert could not be sent."), "hint"));
@@ -229,10 +247,6 @@ export function mountScheduledTasks() {
     }
   }
 
-  async function requestAlerts() {
-    return chrome.permissions.request({ permissions: ["notifications"] }).catch(() => false);
-  }
-
   flag.addEventListener("change", async () => {
     const enabled = flag.checked;
     flagStatus.textContent = "";
@@ -245,10 +259,14 @@ export function mountScheduledTasks() {
       await refresh().catch(report);
     }
   });
-  alerts.addEventListener("click", () => { void requestAlerts().then(refresh).catch(report); });
+  alerts.addEventListener("click", async () => {
+    const granted = await chrome.permissions.request({ permissions: ["notifications"] }).catch(() => false);
+    status.textContent = granted ? "" : translate("Notification permission was denied. You can enable it in browser settings.");
+    await refresh().catch(report);
+  });
   add.addEventListener("click", () => edit());
   document.addEventListener("xgoose-ntfy-settings-changed", () => {
-    if (!form.hidden) void loadNtfyChannels(Array.from(ntfySelect.selectedOptions, option => option.value), editedNtfyChannels);
+    if (!form.hidden) void loadNtfyChannels(selectedChannels());
   });
   form.querySelector<HTMLButtonElement>("#cancelScheduledTask")!.addEventListener("click", () => {
     form.hidden = true;
@@ -259,10 +277,14 @@ export function mountScheduledTasks() {
     const save = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     save.disabled = true;
     try {
-      const channelNames = Array.from(ntfySelect.selectedOptions, option => option.value);
-      const unchanged = editing && channelNames.length === editedNtfyChannels.length &&
-        editedNtfyChannels.every(channel => channelNames.includes(channel.channelName));
+      const selected = selectedChannels();
+      const channelNames = selected.map(channel => channel.channelName);
+      const unchanged = editing && selected.length === editedNtfyChannels.length &&
+        editedNtfyChannels.every(saved => selected.some(channel => sameChannel(channel, saved) && channel.channelName === saved.channelName));
       const wantsNtfy = ntfyEnabled.checked;
+      if (wantsNtfy && !unchanged && ntfySelect.querySelector("option:checked[data-unavailable]")) {
+        throw new Error("Choose available ntfy channels in your xgoose account.");
+      }
       const useDefaultNtfy = wantsNtfy && channelNames.length === 0;
       const task = await send("sw:scheduled_save", {
         id: editing,
@@ -276,8 +298,8 @@ export function mountScheduledTasks() {
         notifyWhen: notifyWhenField.hidden ? null : control("notifyWhen").value.trim() || null,
         trigger: condition.hidden ? null : {
           selector: control("selector").value.trim() || undefined,
-          ...(control("expression").value === editedExpression
-            ? { expression: editedExpression }
+          ...(editingExpression
+            ? { expression: control("expression").value }
             : { code: control("expression").value }),
           action: control("action").value as "notify" | "agent",
         },

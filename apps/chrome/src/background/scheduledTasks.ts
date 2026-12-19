@@ -18,7 +18,7 @@ import {
 import { emitScheduledTaskNotification } from "./notifications";
 import { nextScheduledRun } from "./scheduledCron";
 import { compileScheduledCondition } from "@/shared/scheduledCondition";
-import { defaultScheduledNtfyDestinations, listNtfyChannels, NtfyRequestError, notificationSource, publishNtfy, type NtfyPush, type NtfySource } from "./ntfy";
+import { defaultScheduledNtfyDestinations, listNtfyChannels, NtfyRequestError, notificationSource, ntfySettings, publishNtfy, type NtfyPush, type NtfySource } from "./ntfy";
 import { formatNtfyMessage, NTFY_MESSAGE_MAX_BYTES, splitNtfyMessage } from "@/shared/ntfyMarkdown";
 import type { MessageMap } from "@/shared/messages";
 import { getAccount } from "@/shared/account";
@@ -34,6 +34,7 @@ const DELIVERY_ALARM = "xgoose:ntfy-delivery";
 const TAB_KEY = "xgoose.scheduledRunTab";
 const AVAILABLE_SINCE_KEY = "xgoose.scheduledBrowserAvailableSince";
 const RUN_LIMIT_MS = 10 * 60_000;
+const TIMED_OUT: ScheduledResult = { status: "failed", text: "The scheduled task timed out." };
 const NAVIGATION_RETRY_MS = 15_000;
 const NTFY_RETRY_MS = 15_000;
 
@@ -305,6 +306,10 @@ export function saveScheduledTask(
       state.tasks.push(task);
     } else {
       state.tasks[index] = task;
+      if (channelNames !== undefined || ("useDefaultNtfy" in input && input.useDefaultNtfy)) {
+        cancelDeliveries(state, ({ schedule, push }) => schedule?.taskId === task.id &&
+          !ntfyDestinations.some(channel => channel.accountId === push.accountId && channel.channelId === push.channelId));
+      }
     }
     if (!existing && !fromSettings && sender.tab?.id !== undefined) {
       await chrome.storage.session.set({ [creatorTabKey(task.id)]: sender.tab.id });
@@ -361,6 +366,7 @@ export function deleteScheduledTask(
       throw new Error("This scheduled task is unavailable in the current chat.");
     }
     audit(state, task, { action: "deleted" });
+    cancelDeliveries(state, delivery => delivery.schedule?.taskId === id);
     const active = state.runs.find(run => run.taskId === id);
     if (active) await settle(state, active);
     state.tasks = state.tasks.filter(task => task.id !== id);
@@ -464,6 +470,8 @@ export function finishScheduledRun(
     const tab = await getRunTab(runId);
     const run = state.runs.find(run => run.id === runId);
     if (!run || !ownsScheduledDocument(tab, sender)) return;
+    // A suspended page can resume and reply before Chrome delivers the overdue alarm.
+    if (run.deadline <= Date.now()) result = TIMED_OUT;
     const task = state.tasks.find(task => task.id === run.taskId);
     const url = pageUrl ?? sender.url;
     if (task && result.status === "completed" && sameSite(task.url, url)) {
@@ -476,6 +484,7 @@ export function finishScheduledRun(
 
 async function settle(state: State, run: ActiveRun, result?: ScheduledResult) {
   const task = state.tasks.find(task => task.id === run.taskId);
+  if (!result) cancelDeliveries(state, delivery => delivery.schedule?.runId === run.id);
   if (task) {
     const finishedAt = Date.now();
     const condition = result?.condition;
@@ -583,6 +592,34 @@ function enqueueScheduledResult(state: State, task: ScheduledTask, runId: string
 const ntfyStatus = (error: unknown) => error instanceof NtfyRequestError ? error.status : 0;
 const retryNtfy = (status: number) => status === 0 || status === 409 || status === 429 || status >= 500;
 
+function cancelDeliveries(state: State, cancel: (delivery: NtfyDelivery) => boolean): boolean {
+  const pending = state.deliveries ?? [];
+  const retained = pending.filter(delivery => !cancel(delivery));
+  if (pending.length === retained.length) return false;
+  state.deliveries = retained;
+  for (const task of state.tasks) {
+    const last = task.lastRun;
+    if (last?.ntfyAlert !== "pending" && last?.ntfyAlert !== "sending") continue;
+    if (pending.some(item => item.schedule?.runId === last.id) && !retained.some(item => item.schedule?.runId === last.id)) {
+      delete last.ntfyAlert;
+      audit(state, task, { action: "alert", runId: last.id, method: "ntfy", outcome: "cancelled" });
+    }
+  }
+  nudgeNtfyDelivery();
+  return true;
+}
+
+export async function manageNtfySettings(input: MessageMap["sw:ntfy_settings"]["request"], sender: chrome.runtime.MessageSender) {
+  const settings = await ntfySettings(input, sender);
+  if (input.enabled === false && !settings.enabled) {
+    await serialized(async () => {
+      const state = await loadState();
+      if (cancelDeliveries(state, delivery => delivery.push.accountId === input.accountId)) await saveState(state);
+    });
+  }
+  return settings;
+}
+
 export async function sendNtfyNotification(
   push: NtfyPush, sender: chrome.runtime.MessageSender, scheduledRunId?: string,
 ): Promise<MessageMap["sw:ntfy_send"]["response"]> {
@@ -595,7 +632,7 @@ export async function sendNtfyNotification(
     const run = state.runs.find(run => run.id === scheduledRunId);
     const tab = run && await getRunTab(run.id);
     const task = state.tasks.find(task => task.id === run?.taskId);
-    if (!run || !task || !ownsScheduledDocument(tab, sender)) {
+    if (!run || run.deadline <= Date.now() || !task || !ownsScheduledDocument(tab, sender)) {
       throw new Error("The scheduled task is no longer running on this page.");
     }
     return { taskId: task.id, runId: run.id, title: task.title };
@@ -617,8 +654,12 @@ export async function sendNtfyNotification(
 
   const delivery = await serialized(async () => {
     const state = await loadState();
-    const id = receipt?.id ?? enqueueNtfy(state.deliveries ??= [], push, source, schedule, retryReason ? NTFY_RETRY_MS : 0);
     const run = state.runs.find(run => run.id === schedule?.runId);
+    if (schedule && !run) {
+      if (receipt) return receipt;
+      throw new Error("The scheduled task is no longer running on this page.");
+    }
+    const id = receipt?.id ?? enqueueNtfy(state.deliveries ??= [], push, source, schedule, retryReason ? NTFY_RETRY_MS : 0);
     if (run && !run.requestedNtfyChannelIds?.includes(push.channelId)) {
       (run.requestedNtfyChannelIds ??= []).push(push.channelId);
     }
@@ -687,6 +728,8 @@ async function processNtfyDelivery(): Promise<boolean> {
       const relay = await listNtfyChannels();
       if (relay.accountId !== delivery.push.accountId) throw new Error("Could not read the ntfy delivery limit.");
       delivery.parts = splitNtfyMessage(delivery.parts[0], Math.min(relay.messageMaxBytes ?? 1000, NTFY_MESSAGE_MAX_BYTES));
+      // The user can remove a task or channel while the relay settings are loading.
+      if (!await serialized(async () => (await loadState()).deliveries?.some(item => item.id === delivery.id))) return true;
     }
     const ordinal = delivery.schedule?.ordinal ?? "";
     const part = delivery.parts.length > 1 ? ` (${delivery.nextPart + 1}/${delivery.parts.length})` : "";
@@ -755,6 +798,14 @@ async function pump(scheduledAt?: number, prepareTaskId?: string) {
     if (!state.runs.some(run => run.id === runId)) await releaseRunTab(runId);
   }
   if (!await scheduledTasksEnabled()) {
+    let changed = cancelDeliveries(state, delivery => !!delivery.schedule);
+    for (const task of state.tasks) {
+      if (task.lastRun?.alert === "pending") {
+        task.lastRun.alert = "disabled";
+        changed = true;
+      }
+    }
+    if (changed) await saveState(state);
     for (const run of state.runs) await settle(state, run);
     await reconcileKeptTaskTabs([], new Set());
     if (await chrome.alarms.get(ALARM)) await chrome.alarms.clear(ALARM);
@@ -768,7 +819,8 @@ async function pump(scheduledAt?: number, prepareTaskId?: string) {
     for (const task of keptTasks.filter(task => prepareTaskId === "all" || task.id === prepareTaskId)) {
       try {
         const location = await scheduledTabLocation(availability.windowId);
-        const tab = await prepareTaskTab(task, location, undefined, await creatorTabId(task.id));
+        const ready = await findTaskChat(task, location.groupId, await creatorTabId(task.id));
+        const tab = await prepareTaskTab(task, location, ready);
         audit(state, task, { action: "prepared", method: tab.opened ? "tab_opened" : "tab_reused" });
       } catch (error) {
         audit(state, task, { action: "prepared", outcome: "failed", reason: failureReason(error) });
@@ -825,7 +877,7 @@ async function advanceRun(state: State, run: ActiveRun, now: number): Promise<nu
   const tab = binding && await chrome.tabs.get(binding.tabId).catch(() => undefined);
   if (!task) return settle(state, run);
   if (!binding || !tab) return settle(state, run, { status: "failed", text: "The browser closed or interrupted the task tab." });
-  if (run.deadline <= now) return settle(state, run, { status: "failed", text: "The scheduled task timed out." });
+  if (run.deadline <= now) return settle(state, run, TIMED_OUT);
   if (tab.url === stagingUrl(run.id)) {
     // Wait for Firefox to finish loading the staging document before navigating.
     let retryAt = (binding.navigationAt ?? 0) + NAVIGATION_RETRY_MS;
@@ -846,8 +898,8 @@ async function advanceRun(state: State, run: ActiveRun, now: number): Promise<nu
   }
   if (!binding.claimed && tab.status === "complete" && !tab.pendingUrl && tab.url && sameSite(task.url, tab.url)) {
     await saveRunTab({ ...binding, chatUrl: tab.url });
-    const accepted = await scheduledTabMessage(binding.tabId, "cs:scheduled_start", { id: run.id, url: tab.url });
-    if (accepted === true) return run.deadline;
+    // Acknowledging the message doesn't guarantee the separate claim reached the worker.
+    await scheduledTabMessage(binding.tabId, "cs:scheduled_start", { id: run.id, url: tab.url });
   }
   if (binding.claimed && binding.documentId && tab.url && tab.status === "complete") {
     const current = await scheduledTabMessage(binding.tabId, "cs:scheduled_ping", { url: tab.url });
@@ -881,8 +933,9 @@ async function startRun(state: State, task: ScheduledTask, windowId: number, now
   await saveState(state);
   try {
     let selected: { tabId?: number; opened: boolean } | undefined;
-    if (chatTab) selected = { tabId: chatTab.tabId, opened: false };
-    else if (task.enabled && task.keepTabOpen) selected = await prepareTaskTab(task, location, stagingUrl(run.id), sourceTab);
+    // A matching replacement tab must inherit the task's protection after the run ends.
+    if (task.enabled && task.keepTabOpen) selected = await prepareTaskTab(task, location, chatTab, stagingUrl(run.id));
+    else if (chatTab) selected = { tabId: chatTab.tabId, opened: false };
     if (selected?.tabId === undefined || occupiedTabs.has(selected.tabId)) {
       const tab = await chrome.tabs.create({ windowId: location.windowId, active: false, url: stagingUrl(run.id) });
       selected = { tabId: tab.id, opened: true };
@@ -890,7 +943,7 @@ async function startRun(state: State, task: ScheduledTask, windowId: number, now
     if (selected.tabId === undefined) throw new Error("No task tab");
     const restoreAutoDiscardable = (await chrome.tabs.get(selected.tabId)).autoDiscardable === true;
     await saveRunTab({
-      runId: run.id, tabId: selected.tabId, mode: "chat", chatUrl: chatTab?.url, restoreAutoDiscardable,
+      runId: run.id, tabId: selected.tabId, mode: "chat", chatUrl: selected.opened ? undefined : chatTab?.url, restoreAutoDiscardable,
     });
     await groupScheduledTab(selected.tabId);
     if (restoreAutoDiscardable) await chrome.tabs.update(selected.tabId, { autoDiscardable: false }).catch(() => {});
