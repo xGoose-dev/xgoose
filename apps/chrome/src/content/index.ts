@@ -795,7 +795,8 @@ async function bootstrap(): Promise<void> {
         taskId:opts.peerMessage.taskId,outcome:opts.peerMessage.outcome,
         deliveryMs:opts.peerMessage.sentAt === undefined ? undefined : Math.max(0, Date.now()-opts.peerMessage.sentAt)});
       if (!opts.peerMessage) await record({type:"user-message",content:prompt,...(images.length?{attachments:images.map(image=>({type:"image",mimeType:image.mimeType,width:image.width,height:image.height}))}:{})});
-      const scriptsEnabled=isAgentPage() ? false : await permissionGuide.check();
+      const agentPage = isAgentPage();
+      const scriptsEnabled = !agentPage && await permissionGuide.check();
       // Keep the visible skills, shortcuts and launcher on the same detection
       // result that this turn exposes to the model and skill_call.
       const {candidates,active} = await refreshSkills();
@@ -823,19 +824,19 @@ async function bootstrap(): Promise<void> {
 
       const baseReminder = buildSystemReminder({
         ...(isSafari || !scriptsEnabled ? {skillInvocation: "structured" as const} : {}),
-        pageUrl: getCurrentPageUrl(),
-        pageTitle: getCurrentPageTitle(),
+        pageUrl: agentPage ? undefined : getCurrentPageUrl(),
+        pageTitle: agentPage ? undefined : getCurrentPageTitle(),
         activeSkills: skillsForReminder,
         todos: getCurrentTodos(),
         siteMemory: origin ? getMemoryForOrigin(origin) : null,
         siteMemoryOrigin: origin,
       });
       const reminder =
-        baseReminder +
+        (baseReminder ?? "") +
         `\n# Peer agents\nYour agent ID is ${peers.agent?.id}. All agents are equal peers with separate contexts. Use list_tabs to find open pages, spawn_agent to start work in an existing tabId or a new background page, send_message to collaborate, and wait_agents to yield until results arrive. Task completion sends a result receipt to the requesting peer. Ordinary messages need no acknowledgement unless a reply is useful. ${isAgentPage() ? "This is the built-in agent page. Use peers on website tabs for webpage tools." : "Your page tools operate only on this tab."}\n` +
         languageReminder(settings.answerLanguage) +
-        (isSafari ? safariExecutionReminder : scriptsEnabled ? "\n# Chrome skill execution\nAllow User Scripts is on. js_exec works like a CLI over this page: call skills with `await xgoose.skills.<ns>.<fn>(args)`, chain and paginate, filter and aggregate in code, and return what the answer needs. skill_call still runs single skill functions.\n" : "\n# Chrome skill execution\nUse skill_call({skill,function,args}) for website skill calls. This structured tool works for bundled skills without Allow User Scripts. Examples using xgoose.skills.ns.fn(args) describe the same function and arguments; translate them to skill_call. js_exec requires Allow User Scripts.\n") +
-        (isSafari || scriptsEnabled?"":userScriptsReminder(chrome.runtime.id,builtinSite));
+        (agentPage ? "" : isSafari ? safariExecutionReminder : scriptsEnabled ? "\n# Chrome skill execution\nAllow User Scripts is on. js_exec works like a CLI over this page: call skills with `await xgoose.skills.<ns>.<fn>(args)`, chain and paginate, filter and aggregate in code, and return what the answer needs. skill_call still runs single skill functions.\n" : "\n# Chrome skill execution\nUse skill_call({skill,function,args}) for website skill calls. This structured tool works for bundled skills without Allow User Scripts. Examples using xgoose.skills.ns.fn(args) describe the same function and arguments; translate them to skill_call. js_exec requires Allow User Scripts.\n") +
+        (agentPage || isSafari || scriptsEnabled?"":userScriptsReminder(chrome.runtime.id,builtinSite));
 
       // Heal any orphaned tool-call / tool-result parts that survived from a
       // previous navigation-interrupted turn. Without this, the AI SDK's
@@ -869,7 +870,7 @@ async function bootstrap(): Promise<void> {
       // invalidate the whole prefix — but that was already true before, and
       // those events are rare relative to "user types another question".
       usageModel = settings.model;
-      const bundle = await createAgent({ settings, reminder, notificationRunId:journalRunId,notificationTabId:peers.agent?.tabId??undefined, peerTools: peers.tools(), shouldYield: () => peers.waiting, onProviderResponse: async event=>{await record(event);} });
+      const bundle = await createAgent({ settings, reminder, scriptsEnabled, notificationRunId:journalRunId,notificationTabId:peers.agent?.tabId??undefined, peerTools: peers.tools(), shouldYield: () => peers.waiting, onProviderResponse: async event=>{await record(event);} });
       bundle.agent.subscribe(async event => {
         if (event.type === "text-delta" || event.type === "reasoning-delta") return;
         await record(event);
