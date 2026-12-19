@@ -252,6 +252,8 @@ export function mountScheduledTasks() {
     flagStatus.textContent = "";
     flag.disabled = true;
     try {
+      // Grouping is optional. A declined request must leave scheduling usable.
+      if (enabled) await chrome.permissions.request({ permissions: ["tabGroups"] }).catch(() => false);
       await send("sw:scheduled_flag", { enabled });
     } catch (error) {
       report(error);

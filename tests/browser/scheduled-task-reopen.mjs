@@ -69,7 +69,10 @@ try {
   context = await launch();
   const options = await optionsPage(context);
   await options.evaluate(async base => {
-    chrome.permissions.request = async () => false;
+    chrome.permissions.request = async ({ permissions }) => {
+      window.requestedPermissions = permissions;
+      return false;
+    };
     await chrome.storage.local.set({
       "xgoose.settings": {
         provider: "openai-compat", model: "gpt-6-luna", language: "en",
@@ -81,7 +84,9 @@ try {
   await options.locator("#scheduledTasksEnabled").check();
   const section = options.locator("#section-scheduled-tasks");
   await expect(section).toBeVisible();
-  const scheduledAt = new Date(Math.ceil((Date.now() + 60_000) / 60_000) * 60_000);
+  assert.deepEqual(await options.evaluate(() => window.requestedPermissions), ["tabGroups"]);
+  assert.equal(await options.evaluate(() => chrome.permissions.contains({ permissions: ["tabGroups"] })), false);
+  const scheduledAt = new Date(Math.ceil((Date.now() + 300_000) / 60_000) * 60_000);
   const cron = `${scheduledAt.getUTCMinutes()} ${scheduledAt.getUTCHours()} * * *`;
 
   for (const [title, path, policy] of [
@@ -167,6 +172,23 @@ try {
   assert.ok(rerun.audit.some(event => event.runId === task.lastRun.id && event.method === "tab_reused"));
   assert.deepEqual(await openTarget(), [backgroundTab]);
   assert.deepEqual(visits, ["/article/reopen", "/article/reopen/current"]);
+  // An edited URL must replace a kept redirect without closing the user's old tab.
+  const patchTask = patch => reopened.evaluate(({ id, patch }) =>
+    chrome.runtime.sendMessage({ kind: "sw:scheduled_save", payload: { id, patch } }),
+    { id: task.id, patch });
+  await patchTask({ keepTabOpen: true });
+  const protectedTab = id => reopened.evaluate(async id => (await chrome.tabs.get(id)).autoDiscardable, id);
+  await expect.poll(() => protectedTab(backgroundTab.id)).toBe(false);
+  const edited = base + "/article/edited";
+  await patchTask({ url: edited });
+  await expect.poll(() => protectedTab(backgroundTab.id)).toBe(true);
+  await reopened.evaluate(id => chrome.runtime.sendMessage({ kind: "sw:scheduled_run_now", payload: { id } }), task.id);
+  await expect.poll(async () => {
+    const afterEdit = (await state(reopened)).tasks.find(item => item.id === task.id);
+    return afterEdit.lastRun?.id !== task.lastRun.id && afterEdit.lastRun?.result.status;
+  }, { timeout: 30_000 }).toBe("completed");
+  assert.deepEqual(visits, ["/article/reopen", "/article/reopen/current", "/article/edited"]);
+  assert.deepEqual(await openTarget(), [backgroundTab]);
   console.log(JSON.stringify({ passed: true, actualBrowserRestart: true, initialToolRounds,
     retainedBackgroundTab: true, reusedRedirectedPage: true, visits,
     skippedNextRunAt: new Date(afterSkip.nextRunAt).toISOString() }));

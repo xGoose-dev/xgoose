@@ -3,6 +3,7 @@ import {bindDocumentAppearance} from "@/shared/appearance";
 import {createAppearanceUsage,normalizeState} from "@xgoose/ui";
 import {HOSTED_AUTH_STOPPED,isHostedAuthStopped} from '@/shared/hosted';
 import { executeScheduledTask, scheduledAgentPrompt } from "./scheduledRun";
+import { finalAnswerText, transcriptText } from "./answerText";
 import { renderScheduledTaskActions } from "./scheduledTaskActions";
 import { matchesTaskPage, scheduledTasksEnabled, type ScheduledNotificationDecision, type ScheduledResult, type ScheduledRun } from "@/shared/scheduledTasks";
 import {PagePeers} from './peers';
@@ -556,6 +557,7 @@ async function bootstrap(): Promise<void> {
   }));
 
   panel.onStop(() => {
+    conversationEpoch++;
     pendingScheduledTurn?.controller.abort(new Error("The scheduled task was stopped."));
     abortController?.abort(new Error("user_abort"));
     void peers.stop();
@@ -720,9 +722,31 @@ async function bootstrap(): Promise<void> {
     opts: { hidden?: boolean; images?: ImageAttachment[]; peerMessage?: PeerMessage; fromUser?: boolean;
       scheduled?: ScheduledChatTurn } = {},
   ): Promise<ScheduledResult | { status: "waiting" } | void> {
-    if (running) return;
+    if (running || switchingChat) return;
+    const epoch = conversationEpoch;
     if (isSafari) await refreshNativeSettings();
-    if (running) return;
+    if (running || conversationEpoch !== epoch) return;
+    // A different tab can delete this chat while it is still visible here.
+    // Check the marker before reusing its history, model context or peer identity.
+    if (currentConvoId && !opts.scheduled && !opts.peerMessage) {
+      const id = currentConvoId;
+      const superseded = () => running || epoch !== conversationEpoch || id !== currentConvoId;
+      panel.setSending(true);
+      try {
+        const deleted = await send("sw:session", { op: "is_deleted", id });
+        if (superseded()) return;
+        if (deleted) {
+          await peers.reset();
+          if (superseded()) return;
+          clearConversationState(true);
+        }
+      } catch (error) {
+        if (!superseded()) panel.addErrorMessage(`Error: ${describeTurnError(error)}`);
+        return;
+      } finally {
+        if (!running && epoch === conversationEpoch) panel.setSending(peers.waiting);
+      }
+    }
     const turnStarted=Date.now(),turnFlow=crypto.randomUUID();let firstResponse=false;
     const settings = {...getSettings(), ...peerModel} as ReturnType<typeof getSettings>;
     // Hosted provider: account-token auth, handled inside createAgent.
@@ -924,6 +948,7 @@ async function bootstrap(): Promise<void> {
       const bundle = await createAgent({
         settings, reminder, scriptsEnabled, conversationId: currentConvoId ?? undefined,
         scheduledRunId: scheduled?.id,
+        scheduledNtfyDestinations: scheduled?.ntfyDestinations,
         // A scheduled run has a single completion alert, even across peer turns.
         deferBrowserNotification: scheduled ? input => { scheduled.browserNotification ??= input; } : undefined,
         onScheduledNotification: scheduled?.notifyWhen ? decision => { scheduled.notificationDecision = decision; } : undefined,
@@ -1084,8 +1109,7 @@ async function bootstrap(): Promise<void> {
       const response = await Promise.resolve(result.response).catch(() => null);
       peerResult = response?.messages.filter(m => m.role === "assistant").flatMap(m => Array.isArray(m.content) ? m.content.filter((p:any) => p.type === "text").map((p:any) => p.text) : [m.content]).join("\n") ?? "";
       if (opts.scheduled) {
-        const lastReply = response?.messages.filter(message => message.role === "assistant").at(-1);
-        scheduledAnswer = transcriptText(lastReply?.content).trim();
+        scheduledAnswer = cleanAssistantText(finalAnswerText(response?.messages ?? [])).trim();
       }
       if (response?.reachedStepLimit) {peerOutcome = "failed"; peerResult = "Peer reached its step limit.\n" + peerResult;}
       const usage = await Promise.resolve(result.usage).catch(() => null);
@@ -2004,13 +2028,6 @@ type ShareTranscriptMessage = {
 
 function shareSite(url: string): string {
   return /^https?:/.test(url) ? new URL(url).hostname.replace(/^www\./, "") : "";
-}
-
-function transcriptText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content.filter(part => part?.type === "text" && typeof part.text === "string")
-    .map(part => part.text).join("");
 }
 
 /** The conversation as question and answer pairs, with the steps the agent took for each. */

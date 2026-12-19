@@ -35,7 +35,7 @@ import {
 } from "@/content/hostPorts";
 import { send } from "@/shared/messages";
 import { buildLegacyTools } from "./tools";
-import { scheduledTasksEnabled, type ScheduledNotificationDecision } from "@/shared/scheduledTasks";
+import { scheduledTasksEnabled, type ScheduledNtfyDestination, type ScheduledNotificationDecision } from "@/shared/scheduledTasks";
 import { createScheduledNotificationDecisionTool, createScheduledTaskTools, scheduledTaskInstructions } from "./scheduledTaskTool";
 
 export type { AgentBundle };
@@ -55,6 +55,7 @@ export async function createAgent(opts: {
   settings: Settings;
   reminder?: string | null;
   scheduledRunId?: string;
+  scheduledNtfyDestinations?: ScheduledNtfyDestination[];
   deferBrowserNotification?: (input: { title: string; message: string }) => void;
   isScheduledNotificationSkipped?: () => boolean;
   onScheduledNotification?: (decision: ScheduledNotificationDecision) => void;
@@ -74,6 +75,11 @@ export async function createAgent(opts: {
     send("sw:notification_status", undefined).catch(() => ({ enabled: false })),
     searchAccountId ? withDeadline(send("sw:ntfy_channels", undefined), 1500, "ntfy channel lookup timed out").catch(() => undefined) : undefined,
   ]);
+  const availableNtfy = ntfy && opts.scheduledRunId ? {
+    ...ntfy,
+    channels: ntfy.channels.filter(channel => opts.scheduledNtfyDestinations?.some(saved =>
+      saved.accountId === ntfy.accountId && saved.channelId === channel.id)),
+  } : ntfy;
   const canSchedule = opts.allowScheduledTaskCreation && !isAgentPage() && await scheduledTasksEnabled();
   const dynamicJavaScript = hostCapabilities.dynamicJavaScript && opts.scriptsEnabled;
   const tools = [
@@ -81,7 +87,7 @@ export async function createAgent(opts: {
     ...(isAgentPage() ? [] : buildLegacyTools().filter(tool => dynamicJavaScript || tool.name !== "js_exec")),
     ...(opts.peerTools ?? []),
     createSearchTool(searchAccountId),
-    ...(ntfy ? createNtfyTool(ntfy, {
+    ...(availableNtfy ? createNtfyTool(availableNtfy, {
       isSkipped: opts.isScheduledNotificationSkipped, scheduledRunId: opts.scheduledRunId,
     }) : []),
     ...(notifications?.enabled ? [createNotificationTool(opts.notificationRunId ?? crypto.randomUUID(), opts.notificationTabId, opts.deferBrowserNotification)] : []),

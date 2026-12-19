@@ -1,4 +1,5 @@
 import {isSafari} from "@/shared/host";
+import type { MessageMap } from "@/shared/messages";
 import type { StoredConversation } from "@/shared/types";
 import {emptyPeerState, type PeerState} from "../../../../packages/core/src/peerAgents";
 
@@ -88,8 +89,12 @@ function migrate(): Promise<void> {
     await chrome.storage.local.remove(["xgoose.conversations", "xgoose.lastConvo", "xgoose.resume"]);
   })().catch(error => { migration = undefined; throw error; });
 }
-export async function sessionCommand(command: { op: "list" | "get" | "save" | "delete" | "event"; id?: string; value?: any }): Promise<any> {
+export async function sessionCommand(command: MessageMap["sw:session"]["request"]): Promise<any> {
   await migrate();
+  if (command.op === "is_deleted") return transaction<boolean>(["meta"], "readonly", (tx, done) => {
+    const request = tx.objectStore("meta").get(`deleted-session:${command.id}`);
+    request.onsuccess = () => done(request.result === true);
+  });
   if (command.op === "event") return transaction(["events"], "readwrite", tx => { tx.objectStore("events").put(command.value); });
   const reading = command.op === "list" || command.op === "get";
   return transaction(reading ? ["sessions"] : ["sessions", "meta"], reading ? "readonly" : "readwrite", (tx, done) => {

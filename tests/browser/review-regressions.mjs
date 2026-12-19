@@ -98,6 +98,24 @@ try {
   await expect(page.locator('.msg-user')).toHaveText(['Immediate first message']);
   await release(prior);await page.locator('.btn-stop').waitFor({state:'hidden'});
 
+  // Delete the still-visible chat in another tab, then replay a late checkpoint.
+  const session=payload=>options.evaluate(payload=>chrome.runtime.sendMessage({kind:'sw:session',payload}),payload);
+  const deleted=(await session({op:'list'})).find(chat=>chat.title==='Immediate first message');
+  assert.ok(deleted);
+  await session({op:'delete',id:deleted.id});
+  const next=await count();
+  await send(page,'Fresh chat after deletion');await called(next+1);
+  await session({op:'save',value:deleted});
+  const nextUsers=await sw.evaluate(()=>reviewFixture.lastUsers);
+  assert.equal(nextUsers.length,1);
+  assert.match(JSON.stringify(nextUsers[0]),/Fresh chat after deletion/);
+  await expect(page.locator('.msg-user')).toHaveText(['Fresh chat after deletion']);
+  await release(next);await page.locator('.btn-stop').waitFor({state:'hidden'});
+  const history=await session({op:'list'});
+  assert.ok(!history.some(chat=>chat.id===deleted.id));
+  const fresh=history.find(chat=>chat.title==='Fresh chat after deletion');
+  assert.deepEqual(fresh?.messages.map(message=>message.role),['user','assistant']);
+
   // A frozen identity probe must not keep another tab's user turn waiting.
   const other=await open('other');
   const tabId=await options.evaluate(async()=> (await chrome.tabs.query({url:'https://review-page.fixture.test/queue'}))[0].id);
@@ -107,5 +125,5 @@ try {
   await called(before+1);assert.match(await lastPrompt(),/Healthy peer/);
   await release(before);await other.locator('.btn-stop').waitFor({state:'hidden'});
   await sw.evaluate(()=>{reviewFixture.frozenTab=null;});
-  console.log(JSON.stringify({passed:true,markdownNoExecution:true,stopDiscardsQueue:true,newDiscardsQueue:true,frozenTabIsolated:true}));
+  console.log(JSON.stringify({passed:true,markdownNoExecution:true,stopDiscardsQueue:true,newDiscardsQueue:true,deletedChatReplaced:true,frozenTabIsolated:true}));
 } finally {await context.close();await rm(profile,{recursive:true,force:true});}

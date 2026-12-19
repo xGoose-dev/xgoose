@@ -19,10 +19,10 @@
     "userScripts",
     "activeTab",
     "tabs",
-    "tabGroups",
     "alarms"
   ],
   "optional_permissions": [
+    "tabGroups",
     "notifications"
   ],
   "host_permissions": [

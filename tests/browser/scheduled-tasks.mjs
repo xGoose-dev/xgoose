@@ -1,11 +1,23 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { chromium, expect as playwrightExpect } from "@playwright/test";
 
 const profile = await mkdtemp(resolve(tmpdir(), "xgoose-scheduled-tasks-"));
-const dist = resolve(process.env.XGOOSE_CHROME_DIST ?? "apps/chrome/dist");
+// Headless Chromium cannot accept the native optional permission bubble.
+// Exercise the granted path with a test copy. The restart suite loads the
+// unmodified release manifest and verifies operation without tab groups.
+const source = resolve(process.env.XGOOSE_CHROME_DIST ?? "apps/chrome/dist");
+const dist = resolve(profile, "grouping-fixture");
+await cp(source, dist, { recursive: true });
+const manifestPath = resolve(dist, "manifest.json");
+const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+assert.ok(manifest.optional_permissions.includes("tabGroups"));
+assert.ok(!manifest.permissions.includes("tabGroups"));
+manifest.optional_permissions = manifest.optional_permissions.filter(name => name !== "tabGroups");
+manifest.permissions.push("tabGroups");
+await writeFile(manifestPath, JSON.stringify(manifest));
 const context = await chromium.launchPersistentContext(profile, {
   channel: "chromium",
   headless: true,
@@ -66,7 +78,7 @@ try {
         }
         if (url.pathname === "/me/notifications/agent") {
           const channel = fixture.ntfyEnabled && fixture.channel;
-          return Response.json({ messageMaxBytes: 4096,
+          return Response.json({ messageMaxBytes: fixture.legacyRelay ? undefined : 4096,
             channels: (fixture.ntfyEnabled ? [channel, fixture.extraChannel] : []).filter(Boolean).map(({id, name}) => ({ id, name })) });
         }
         if (url.pathname === "/me/notifications/send") {
@@ -74,6 +86,7 @@ try {
           const publishFields = ["channelId", "channelName", "title", "message", "priority", "source"];
           const formErrors = Object.keys(payload).some(key => !publishFields.includes(key)) ? ["Unrecognized field"] : [];
           const fieldErrors = !payload.title?.trim() ? { title: ["Title is empty"] } : {};
+          if (fixture.legacyRelay && new TextEncoder().encode(payload.message).length > 1000) fieldErrors.message = ["Message is too long"];
           if (formErrors.length || Object.keys(fieldErrors).length) {
             return Response.json({ error: "bad_request", message: "invalid request body", detail: { formErrors, fieldErrors } }, { status: 400 });
           }
@@ -118,12 +131,18 @@ try {
         ? listedContent.match(/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/)?.[0]
         : undefined;
       const decision = userText.startsWith("Evaluate the fixture.")
-        ? userText.match(/Notification condition: (send|skip|ntfy)$/)?.[1] : undefined;
+        ? userText.match(/Notification condition: (send|skip|ntfy|request-then-skip)$/)?.[1] : undefined;
       let gatedTool;
       if (last.role === "user" && userText.startsWith("Default Agent ntfy")) {
         gatedTool = { name: "emit_notification", arguments: { title: "Explicit browser alert", message: "One alert per run." } };
-      } else if (decision === "ntfy" && last.role === "user") {
+      } else if (last.role === "user" && userText === "Send the ntfy size fixture.") {
+        gatedTool = { name: "send_ntfy_notification", arguments: {
+          channel: "Scheduled fixture", title: "Size fixture", message: "a".repeat(1000) + "b".repeat(500),
+        } };
+      } else if ((decision === "ntfy" || decision === "request-then-skip") && last.role === "user") {
         gatedTool = { name: "send_ntfy_notification", arguments: { channel: "Scheduled fixture", title: "Agent requested delivery", message: "The condition matched." } };
+      } else if (decision === "request-then-skip" && previousCall === "send_ntfy_notification") {
+        gatedTool = { name: "set_scheduled_notification", arguments: { decision: "skip" } };
       } else if (decision === "skip" && last.role === "tool" && previousCall === "set_scheduled_notification") {
         gatedTool = { name: "send_ntfy_notification", arguments: { channel: "Scheduled fixture", title: "Suppressed fixture", message: "Should be skipped." } };
       } else if (decision === "skip" && previousCall === "send_ntfy_notification") {
@@ -149,7 +168,6 @@ try {
           } };
         }
       }
-      if (peerTask) await new Promise(resolve => setTimeout(resolve, 800));
       const tool = fullTool ?? gatedTool ?? (decision && last.role === "user" ? { name: "set_scheduled_notification", arguments: { decision } }
         : task ? { name: "read_page", arguments: { format: "text", selector: "#evidence" } }
         : (creating || editedCron || profileLookup || deleting) && last.role === "user" ? { name: "list_scheduled_tasks", arguments: {} }
@@ -308,7 +326,7 @@ try {
   assert.ok(followUpRequests.some(request => request.messages.at(-1).role === "tool" &&
     JSON.stringify(request.messages.at(-1).content).includes("A scheduled task already exists")));
   const protectedTab = () => worker.evaluate(async () => (await chrome.tabs.query({ url: "https://schedule.fixture.test/site" }))[0]?.autoDiscardable);
-  await expect.poll(protectedTab).toBe(false);
+  await expect.poll(() => worker.evaluate(async id => (await chrome.tabs.get(id)).autoDiscardable, creatorTab)).toBe(false);
   await expect.poll(() => worker.evaluate(name => chrome.alarms.get(name), alarmName)).toBeTruthy();
   await expect.poll(() => worker.evaluate(async () => {
     const state = (await chrome.storage.local.get("xgoose.scheduledTasks"))["xgoose.scheduledTasks"];
@@ -563,6 +581,12 @@ try {
   await options.getByLabel("Notify only when").fill("skip");
   await options.getByRole("button", { name: "Save task" }).click();
   await expect(jsTask).toContainText("Notify only when · skip");
+  function ntfyToolReceipt() {
+    return worker.evaluate(() => scheduleFixture.requests.findLast(request =>
+      request.messages.at(-1)?.role === "tool" &&
+      request.messages.findLast(message => message.role === "assistant" && message.tool_calls)?.tool_calls?.[0]?.function?.name === "send_ntfy_notification"
+    )?.messages.at(-1).content);
+  }
   const checkAgentDecision = async (outcome) => {
     const previous = (await currentRun()).run.id;
     const wake = await forceDue();
@@ -586,22 +610,25 @@ try {
     request.messages.findLast(message => message.role === "assistant" && message.tool_calls)?.tool_calls?.[0]?.function?.name === "send_ntfy_notification")));
   await expect(auditLog).toContainText("Agent notification decision · Stay silent");
   assert.equal(await worker.evaluate(() => scheduleFixture.ntfy.length), 2);
-  for (const [rule, outcome] of [["inconclusive", "no_decision"], ["ntfy", "send"], ["send", "send"]]) {
+  for (const [rule, outcome] of [["inconclusive", "no_decision"], ["request-then-skip", "skip"], ["ntfy", "send"], ["send", "send"]]) {
     await jsTask.getByRole("button", { name: "Edit" }).click();
     await options.getByLabel("Notify only when").fill(rule);
     await options.getByRole("button", { name: "Save task" }).click();
     await expect(jsTask).toContainText(`Notify only when · ${rule}`);
     await checkAgentDecision(outcome);
     if (outcome === "no_decision") assert.equal(await worker.evaluate(() => scheduleFixture.ntfy.length), 2);
-    if (rule === "ntfy") {
-      assert.equal(await worker.evaluate(() => scheduleFixture.ntfy.at(-1)?.title), "Agent requested delivery");
+    if (rule === "ntfy" || rule === "request-then-skip") {
       const envelope = await worker.evaluate(() => scheduleFixture.ntfyEnvelopes.at(-1));
       assert.equal(envelope.scheduledRunId, (await currentRun()).run.id);
       assert.equal(Object.hasOwn(envelope.payload, "scheduledRunId"), false);
-      assert.ok(await worker.evaluate(() => scheduleFixture.requests.some(request =>
-        request.messages.at(-1)?.role === "tool" && request.messages.at(-1).content.includes('"sent":true') &&
-        request.messages.at(-1).content.includes("fixture-receipt") &&
-        request.messages.findLast(message => message.role === "assistant" && message.tool_calls)?.tool_calls?.[0]?.function?.name === "send_ntfy_notification")));
+      assert.match(await ntfyToolReceipt(), /"queued":true/);
+      if (outcome === "skip") {
+        assert.equal(await worker.evaluate(() => scheduleFixture.ntfy.length), 2);
+        assert.equal((await currentRun()).run.ntfyAlert ?? null, null);
+      } else {
+        await expect.poll(async () => (await currentRun()).run.ntfyAlert).toBe("sent");
+        assert.equal(await worker.evaluate(() => scheduleFixture.ntfy.at(-1)?.title), "Agent requested delivery");
+      }
     }
   }
   await expect.poll(() => worker.evaluate(() => scheduleFixture.ntfy.length)).toBe(4);
@@ -649,7 +676,7 @@ try {
     kind: "sw:scheduled_save", payload: {
       title: "Parallel JavaScript digest", url, keepTabOpen: true, enabled: false,
       prompt: "Fallback", cron: "0 0 1 1 *", timezone: "UTC",
-      trigger: { code: `await new Promise(resolve => setTimeout(resolve, 1600)); return [${JSON.stringify(message)}, "Second brief message"];`, action: "notify" },
+      trigger: { code: `return [${JSON.stringify(message)}, "Second brief message"];`, action: "notify" },
       ntfyChannels: ["Scheduled fixture", "Second fixture channel"], notifyOnCompletion: false,
     },
   }), { message: digests, url: taskUrl });
@@ -677,6 +704,12 @@ try {
   })).toBe(2);
   await page.close();
   await secondPage.close();
+  // Hold both fresh navigations until their concurrent tab bindings are observable.
+  // A fixed delay can expire before the second tab has opened on a busy runner.
+  let releasePages;
+  const pagesReady = new Promise(resolve => { releasePages = resolve; });
+  const holdPage = async route => { await pagesReady; await route.fallback(); };
+  await context.route(taskUrl, holdPage);
   const wake = await worker.evaluate(async () => {
     const key = "xgoose.scheduledTasks";
     const state = (await chrome.storage.local.get(key))[key];
@@ -698,7 +731,8 @@ try {
       distinctTabs: new Set(grouped.map(tab => tab.id)).size,
       groupCount: new Set(grouped.map(tab => tab.groupId)).size,
     };
-  })).toEqual({ deadlines: [600000, 600000], distinctTabs: 2, groupCount: 1 });
+  })).toEqual({ deadlines: [600000, 600000], distinctTabs: 2, groupCount: 1 }).finally(releasePages);
+  await context.unroute(taskUrl, holdPage);
   await expect.poll(async () => (await savedTasks()).map(task => [
     task.title, task.lastRun?.result.status, task.lastRun?.result.text.split("\n", 1)[0],
   ]), { timeout: 30_000 }).toEqual([
@@ -738,7 +772,10 @@ try {
   const ntfyAgentRequest = await worker.evaluate(() => scheduleFixture.requests.find(request =>
     request.messages.at(-1)?.role === "user" && JSON.stringify(request.messages.at(-1).content).includes("Exercise the full scheduled Agent.")));
   assert.match(JSON.stringify(ntfyAgentRequest.messages.at(-1).content), /4096 UTF-8 bytes/);
-  assert.match(JSON.stringify(ntfyAgentRequest.tools.find(tool => tool.function.name === "send_ntfy_notification")), /4096 UTF-8 bytes/);
+  const scheduledNtfyTool = JSON.stringify(ntfyAgentRequest.tools.find(tool => tool.function.name === "send_ntfy_notification"));
+  assert.match(scheduledNtfyTool, /4096 UTF-8 bytes/);
+  assert.match(scheduledNtfyTool, /Scheduled fixture/);
+  assert.doesNotMatch(scheduledNtfyTool, /Second fixture channel/);
   assert.equal(delivered.filter(push => push.title === "Explicit fixture alert").length, 1);
   assert.match(delivered.find(push => push.title === "Explicit fixture alert").message, /^## Fixture links\n- \[First article\]/);
   assert.equal(delivered.filter(push => push.message === "Second brief message").length, 2);
@@ -816,11 +853,32 @@ try {
   }, channelId);
   assert.equal(rejected.__error, "invalid request body (title)");
   assert.deepEqual(published, { sent: true, id: "fixture-receipt" });
+
+  const sendSizeFixture = async () => {
+    const chat = await sendFromFreshPage("https://other.fixture.test/ntfy", "Send the ntfy size fixture.", "Interactive fixture answered.");
+    await chat.close();
+    return ntfyToolReceipt();
+  };
+  const receipt = await sendSizeFixture();
+  assert.match(receipt, /"sent":true/);
+  assert.match(receipt, /fixture-receipt/);
+  const chatNtfyTool = await worker.evaluate(() => scheduleFixture.requests.findLast(request =>
+    request.messages.at(-1)?.role === "user" && JSON.stringify(request.messages.at(-1).content).includes("Send the ntfy size fixture.")
+  ).tools.find(tool => tool.function.name === "send_ntfy_notification"));
+  assert.match(JSON.stringify(chatNtfyTool), /Second fixture channel/);
   await ntfyFlag.uncheck();
   await expect(channel).toHaveCount(0);
   assert.equal(await worker.evaluate(() => scheduleFixture.ntfyEnabled), false);
+  const beforeLegacy = await worker.evaluate(() => {
+    scheduleFixture.legacyRelay = true;
+    return scheduleFixture.ntfy.length;
+  });
   await ntfyFlag.check();
   await expect(channel).toContainText("Scheduled fixture");
+  assert.match(await sendSizeFixture(), /"queued":true/);
+  await expect.poll(() => worker.evaluate(start => scheduleFixture.ntfy.slice(start).map(push => push.message), beforeLegacy))
+    .toEqual(["a".repeat(1000), "b".repeat(500)]);
+  await worker.evaluate(() => { scheduleFixture.legacyRelay = false; });
 
   await flag.check();
   await expect(controls).toBeVisible();
@@ -886,7 +944,12 @@ try {
   assert.deepEqual((await savedTasks()).map(task => task.timezone), ["Asia/Shanghai", localTimezone]);
   assert.equal(await worker.evaluate(() => scheduleFixture.channelCreations), 1);
 
-  const [retryTask] = await savedTasks();
+  const [retryTask, silentTask] = await savedTasks();
+  await section.locator("article").filter({ hasText: silentTask.title }).getByRole("button", { name: "Run now", exact: true }).click();
+  await expect.poll(async () => (await savedTasks())[1].lastRun?.result.status).toBe("completed");
+  assert.equal(await worker.evaluate(title => scheduleFixture.requests.findLast(request =>
+    request.messages.at(-1)?.role === "user" && JSON.stringify(request.messages.at(-1).content).includes(title)
+  ).tools.some(tool => tool.function.name === "send_ntfy_notification"), silentTask.title), false);
   const beforeAccountChange = await worker.evaluate(() => scheduleFixture.ntfy.length);
   const queuedTasks = () => worker.evaluate(async () =>
     (await chrome.storage.local.get("xgoose.scheduledTasks"))["xgoose.scheduledTasks"].deliveries.map(item => item.schedule?.taskId));

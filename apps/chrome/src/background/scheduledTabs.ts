@@ -11,7 +11,13 @@ type KeptTabs = Record<string, KeptTab>;
 type ReadyTab = { tabId: number; url: string };
 export type ScheduledTabLocation = { windowId: number; groupId?: number };
 
+async function canGroupTabs(): Promise<boolean> {
+  return !!chrome.tabGroups && !!chrome.tabs.group && !!chrome.windows &&
+    await chrome.permissions.contains({ permissions: ["tabGroups"] });
+}
+
 export async function scheduledTabLocation(preferredWindowId: number): Promise<ScheduledTabLocation> {
+  if (!await canGroupTabs()) return { windowId: preferredWindowId };
   const [groups, windows] = await Promise.all([
     chrome.tabGroups.query({ title: TASK_GROUP_NAME }),
     chrome.windows.getAll({ windowTypes: ["normal"] }),
@@ -23,6 +29,7 @@ export async function scheduledTabLocation(preferredWindowId: number): Promise<S
 }
 
 export async function groupScheduledTab(tabId: number): Promise<void> {
+  if (!await canGroupTabs()) return;
   const tab = await chrome.tabs.get(tabId);
   if (tab.pinned) return;
   const { windowId, groupId } = await scheduledTabLocation(tab.windowId);
@@ -57,7 +64,7 @@ function eligible(tab: chrome.tabs.Tab): tab is chrome.tabs.Tab & { id: number; 
 export async function findTaskChat(task: TaskPage, groupId?: number, creatorTabId?: number): Promise<ReadyTab | undefined> {
   const kept = (await keptTabs())[task.id];
   const canGroup = (tab: chrome.tabs.Tab) =>
-    !tab.pinned && (tab.id === creatorTabId || tab.groupId === groupId || tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE);
+    !tab.pinned && (tab.id === creatorTabId || tab.groupId === groupId || (tab.groupId ?? -1) === -1);
   const tabs = (await chrome.tabs.query({ windowType: "normal" })).filter(eligible).filter(tab =>
     (task.conversationId || canGroup(tab)) &&
     (matchesTaskPage(task.url, tab.url) || (task.resolvedUrl && matchesTaskPage(task.resolvedUrl, tab.url)) ||
@@ -90,6 +97,17 @@ async function restoreDiscardable(tabId: number, entries: KeptTabs) {
   const other = Object.values(entries).find(entry => entry.tabId === tabId);
   if (other) other.restoreAutoDiscardable = true;
   else await chrome.tabs.update(tabId, { autoDiscardable: true }).catch(() => {});
+}
+
+// A URL edit starts a new page binding. Leave the previous page open, but
+// never consider its redirect or staging URL a match for the edited task.
+export async function detachKeptTaskTab(taskId: string): Promise<void> {
+  const entries = await keptTabs();
+  const entry = entries[taskId];
+  if (!entry) return;
+  delete entries[taskId];
+  if (entry.restoreAutoDiscardable) await restoreDiscardable(entry.tabId, entries);
+  await saveKeptTabs(entries);
 }
 
 export async function reconcileKeptTaskTabs(tasks: TaskPage[], claimedTabs: ReadonlySet<number>) {
@@ -147,7 +165,7 @@ export async function prepareTaskTab(task: TaskPage, location: ScheduledTabLocat
   const existing = ready
     ? await chrome.tabs.get(ready.tabId).catch(() => undefined)
     : task.conversationId ? undefined : (await chrome.tabs.query({ windowType: "normal" })).find(tab =>
-      !tab.incognito && !tab.pinned && tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE && matchesTaskPage(task.url, tab.url));
+      !tab.incognito && !tab.pinned && (tab.groupId ?? -1) === -1 && matchesTaskPage(task.url, tab.url));
   const tab = existing ?? await chrome.tabs.create({ url: stagingUrl ?? task.url, windowId: location.windowId, active: false });
   if (tab.id === undefined) throw new Error("The browser did not return a task tab.");
   if (!stagingUrl) await groupScheduledTab(tab.id);
