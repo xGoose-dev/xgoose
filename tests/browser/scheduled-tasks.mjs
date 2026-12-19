@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { chromium, expect } from "@playwright/test";
+import { chromium, expect as playwrightExpect } from "@playwright/test";
 
 const profile = await mkdtemp(resolve(tmpdir(), "xgoose-scheduled-tasks-"));
 const dist = resolve(process.env.XGOOSE_CHROME_DIST ?? "apps/chrome/dist");
@@ -12,6 +12,9 @@ const context = await chromium.launchPersistentContext(profile, {
   args: [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`],
 });
 context.setDefaultTimeout(20_000);
+// Locator assertions have a separate timeout from browser actions. Several
+// prompts involve multiple model calls and a storage update before rendering.
+const expect = playwrightExpect.configure({ timeout: 20_000 });
 const taskUrl = "https://schedule.fixture.test/site";
 const alarmName = "xgoose:scheduled-tasks";
 try {
