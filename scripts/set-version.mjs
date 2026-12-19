@@ -1,4 +1,5 @@
-// Change only Chrome release versions, preserving shared package versions.
+// Prepare the official skill snapshot and update Chrome release versions.
+import {execFileSync} from 'node:child_process';
 import {readFile,writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {resolve} from 'node:path';
@@ -9,6 +10,7 @@ if(!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version??'')||version==='0
 const root=fileURLToPath(new URL('../',import.meta.url));
 const files=['package.json','apps/chrome/package.json','apps/chrome/static/manifest.json','package-lock.json'];
 const docs=await Promise.all(files.map(async file=>[file,JSON.parse(await readFile(resolve(root,file),'utf8'))]));
+execFileSync('python3',['scripts/sync-builtin-skills.py','--upstream',root],{cwd:root,stdio:'inherit'});
 for(const [file,doc] of docs){
   doc.version=version;
   if(file==='package-lock.json'){

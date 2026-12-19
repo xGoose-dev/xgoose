@@ -61,6 +61,7 @@ export async function createAgent(opts: {
   conversationId?: string;
   allowScheduledTaskCreation?: boolean;
   scheduledTaskUserText?: string;
+  scriptsEnabled: boolean;
   notificationRunId?:string;
   notificationTabId?:number;
   peerTools?: XgooseBuiltTool[];
@@ -74,9 +75,10 @@ export async function createAgent(opts: {
     searchAccountId ? withDeadline(send("sw:ntfy_channels", undefined), 1500, "ntfy channel lookup timed out").catch(() => undefined) : undefined,
   ]);
   const canSchedule = opts.allowScheduledTaskCreation && !isAgentPage() && await scheduledTasksEnabled();
+  const dynamicJavaScript = hostCapabilities.dynamicJavaScript && opts.scriptsEnabled;
   const tools = [
     ...buildCoreTools({ memory: chromeMemoryPort, origin: chromeOriginPort }),
-    ...(isAgentPage() ? [] : buildLegacyTools()),
+    ...(isAgentPage() ? [] : buildLegacyTools().filter(tool => dynamicJavaScript || tool.name !== "js_exec")),
     ...(opts.peerTools ?? []),
     createSearchTool(searchAccountId),
     ...(ntfy ? createNtfyTool(ntfy, {
@@ -106,7 +108,7 @@ export async function createAgent(opts: {
     // The scheduler already supplies a wall-clock deadline for each run.
     maxSteps: opts.scheduledRunId ? Number.POSITIVE_INFINITY : undefined,
     reminder: canSchedule ? [opts.reminder, scheduledTaskInstructions].filter(Boolean).join("\n\n") : opts.reminder,
-    capabilities: hostCapabilities,
+    capabilities: {...hostCapabilities, dynamicJavaScript, agentPage: isAgentPage()},
     shouldYield: opts.shouldYield,
   });
 }

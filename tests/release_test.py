@@ -1,4 +1,5 @@
 import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -6,12 +7,16 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 SOURCE = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('package_chrome', SOURCE / 'scripts/package-chrome.py')
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
+skills_spec = importlib.util.spec_from_file_location('sync_builtin_skills', SOURCE / 'scripts/sync-builtin-skills.py')
+sync_skills = importlib.util.module_from_spec(skills_spec)
+skills_spec.loader.exec_module(sync_skills)
 
 
 class ReleaseSafetyTest(unittest.TestCase):
@@ -113,7 +118,10 @@ class ReleaseSafetyTest(unittest.TestCase):
     def test_version_command_updates_only_release_packages(self):
         (self.root / 'scripts').mkdir()
         shutil.copyfile(SOURCE / 'scripts/set-version.mjs', self.root / 'scripts/set-version.mjs')
+        sync_script = self.root / 'scripts/sync-builtin-skills.py'
+        sync_script.write_text('from pathlib import Path\nimport sys\nassert sys.argv[1] == "--upstream"\nPath("synced").touch()\n')
         subprocess.run(['node', 'scripts/set-version.mjs', '0.2.9'], cwd=self.root, check=True, capture_output=True)
+        self.assertTrue((self.root / 'synced').is_file())
         self.assertEqual(release.release_version(self.root), '0.2.9')
         lock = json.loads((self.root / 'package-lock.json').read_text())
         self.assertEqual(lock['packages']['packages/core']['version'], '0.2.0')
@@ -121,6 +129,67 @@ class ReleaseSafetyTest(unittest.TestCase):
             result = subprocess.run(['node', 'scripts/set-version.mjs', version], cwd=self.root, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(release.release_version(self.root), '0.2.9')
+        sync_script.write_text('raise SystemExit(1)\n')
+        result = subprocess.run(['node', 'scripts/set-version.mjs', '0.2.10'], cwd=self.root, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(release.release_version(self.root), '0.2.9')
+
+
+class BundledSkillsReleaseTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='xgoose-skill-release-test-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.skill_path = self.root / 'fixture.xgs.js'
+        self.source = b'''// ==XGooseSkill==
+// @name fixture
+// @namespace fixture
+// @version 1.0.0
+// ==/XGooseSkill==
+export default {};
+'''
+        self.skill_path.write_bytes(self.source)
+        self.skills = {'fixture': (self.skill_path, self.source, sync_skills.metadata(self.source))}
+
+    def test_catalogue_versions_follow_semver_precedence(self):
+        versions = ['0.9.0', '1.0.0-beta.2', '1.0.0-beta.10', '1.0.0', '1.0.1']
+        self.assertEqual(sorted(reversed(versions), key=sync_skills.version_key), versions)
+        self.assertEqual(sync_skills.version_key('1.0.0+build.1'), sync_skills.version_key('1.0.0+build.2'))
+
+    def test_archive_requires_exact_bundled_source(self):
+        bundle = b'fixture bundle'
+        entry = {
+            **sync_skills.metadata(self.source),
+            'filePath': 'skills/fixture.xgs.js',
+            'sourcePath': 'skills/fixture.source.xgs.js',
+            'sourceSha': hashlib.sha256(self.source).hexdigest(),
+            'sha': hashlib.sha256(bundle).hexdigest(),
+        }
+        archive = self.root / 'release.zip'
+
+        def package(source):
+            with zipfile.ZipFile(archive, 'w') as zipped:
+                zipped.writestr('skills/registry.json', json.dumps([entry]))
+                zipped.writestr(entry['sourcePath'], source)
+                zipped.writestr(entry['filePath'], bundle)
+
+        package(self.source)
+        sync_skills.check_archive(archive, self.skills)
+        package(self.source + b'// Different source with the same version\n')
+        with self.assertRaisesRegex(ValueError, 'Stale or inconsistent built-in skill.*fixture'):
+            sync_skills.check_archive(archive, self.skills)
+
+    def test_upstream_rejects_different_source_with_the_same_version(self):
+        upstream = self.root / 'upstream'
+        subprocess.run(['git', 'init', '-q', '-b', 'main', upstream], check=True)
+        (upstream / self.skill_path.name).write_bytes(self.source + b'// Different official source\n')
+        subprocess.run(['git', 'add', self.skill_path.name], cwd=upstream, check=True)
+        subprocess.run(['git', '-c', 'user.name=Release Test', '-c', 'user.email=test@example.invalid',
+                        'commit', '-qm', 'fixture'], cwd=upstream, check=True)
+        with patch.object(sync_skills, 'UPSTREAM', str(upstream)):
+            with self.assertRaisesRegex(ValueError, 'different official source must have a newer version'):
+                sync_skills.sync_upstream(upstream, self.root, self.skills, check_only=True)
+        self.assertEqual(self.skill_path.read_bytes(), self.source)
 
 
 if __name__ == '__main__':

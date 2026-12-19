@@ -33,7 +33,7 @@ try{
  await page.locator('.toggle').click();assert.equal(await page.locator('.user-scripts-guide:visible').count(),0);await page.locator('.in-text').fill('Find the built-in fixture and read this page.');await page.locator('.btn-send').click();
  await page.waitForFunction(()=>document.querySelector('#xgoose-root').shadowRoot.textContent.includes('Built-in research succeeded without Allow User Scripts.'));await page.locator('.btn-stop').waitFor({state:'hidden'});
  assert.equal(await page.locator('.user-scripts-guide:visible').count(),0);assert.equal(requests.length,4);assert.equal(searches,1);assert.equal(await page.locator('.msg-err').count(),0);
- const tools=requests[0].tools.map(t=>t.function.name);assert.ok(tools.includes('skill_call'));
+ const tools=requests[0].tools.map(t=>t.function.name);assert.ok(tools.includes('skill_call'));assert.ok(!tools.includes('js_exec'));
  const sent=JSON.stringify(requests[0].messages);assert.match(sent,/Built-in skills ARE available/);assert.match(sent,/Do not proactively warn about User Scripts/);assert.match(sent,/input schema:/);
  const helpText=requests[1].messages.filter(m=>m.role==='tool').map(m=>typeof m.content==='string'?m.content:JSON.stringify(m.content)).join('');assert.match(helpText,/"source":"live"/);assert.match(JSON.stringify(requests[2].messages),/Built-in fixture story/);assert.match(JSON.stringify(requests[3].messages),/Visible page evidence/);
  await mkdir('artifacts/builtin-skills',{recursive:true});await page.screenshot({path:'artifacts/builtin-skills/permission-off.png'});await settings.locator('#userScriptsAlert').screenshot({path:'artifacts/builtin-skills/settings-reminder.png'});
