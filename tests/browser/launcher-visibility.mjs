@@ -29,6 +29,22 @@ try {
     await page.locator('#xgoose-root .toggle').waitFor();
     pages.push(page);
   }
+  // Some editors stretch every direct child of body over the workspace.
+  const workspace = pages[1];
+  await workspace.addStyleTag({content: 'body > div { position: fixed; inset: 0; pointer-events: auto }'});
+  const heading = workspace.locator('h1');
+  await heading.evaluate(el => el.addEventListener('contextmenu', event => {
+    event.preventDefault();
+    el.dataset.contextMenu = String(event.isTrusted);
+  }, {once: true}));
+  const box = await heading.boundingBox();
+  await workspace.mouse.click(box.x + box.width / 2, box.y + box.height / 2, {button: 'right'});
+  await expect(heading).toHaveAttribute('data-context-menu', 'true');
+  await workspace.locator('.toggle').click();
+  await workspace.locator('.in-text').click();
+  await expect(workspace.locator('.in-text')).toBeFocused();
+  await workspace.locator('.btn-close').click();
+
   const video = pages[0];
   await video.locator('.toggle').click();
   await video.locator('.in-text').fill('Keep this draft');

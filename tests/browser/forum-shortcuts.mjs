@@ -33,7 +33,8 @@ try {
    await page.locator('#xgoose-root .toggle').click();
    const shortcuts=page.locator('#xgoose-root .shortcuts button');
    await shortcuts.filter({hasText:'Surprise me randomly'}).waitFor();
-   assert.deepEqual(await shortcuts.allTextContents(),generic);
+   const expected = host === 'www.uscardforum.com' ? [...generic, '近期 DP'] : generic;
+   assert.deepEqual(await shortcuts.allTextContents(),expected);
    await page.screenshot({path:`artifacts/shortcuts/${host}-desktop.png`});
    await page.setViewportSize({width:390,height:844});
    await page.screenshot({path:`artifacts/shortcuts/${host}-mobile.png`});
